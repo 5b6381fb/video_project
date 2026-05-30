@@ -61,17 +61,25 @@ onMounted(async () => {
   const el = playerRef.value
   if (!el) return
 
+  // 后台并行预热 20 段（GPU 8 路并发，1s 段极快）
+  fetch(`/api/hls/${id}/prefetch?num=20`, { method: 'POST' }).catch(() => {})
+
   if (Hls.isSupported()) {
     hls = new Hls({
-      maxMaxBufferLength: 4,        // 只需 4 段（8s）缓冲即可播
-      maxBufferSize: 60 * 1000 * 1000,
-      maxBufferHole: 1,
+      // === 激进缓冲策略（1s 段） ===
+      maxBufferLength: 5,            // 缓冲 5 段（5s）即开播
+      maxMaxBufferLength: 10,       // 最多 10 段
+      maxBufferSize: 10 * 1000 * 1000,   // 10MB 上限
+      maxBufferHole: 2,             // 允许 2 段缺口
+      // === 加载超时 ===
+      fragLoadingTimeOut: 12000,    // 单段 12s 超时
+      manifestLoadingTimeOut: 8000,
+      // === 禁用多余功能 ===
       enableWorker: true,
-      fragLoadingTimeOut: 15000,    // 给 GPU 编码充足时间
-      manifestLoadingTimeOut: 10000,
-      nudgeMaxRetry: 5,             // seek 时重试 5 次
-      nudgeOffset: 0.3,             // 每次重试移动 0.3s
-      highBufferWatchdogPeriod: 3,  // 缓冲监控 3s
+      // === Seek 优化 ===
+      nudgeMaxRetry: 3,
+      nudgeOffset: 0.2,
+      highBufferWatchdogPeriod: 2,
     })
     hls.loadSource(hlsPlaylistURL(id))
     hls.attachMedia(el)
