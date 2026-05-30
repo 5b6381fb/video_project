@@ -1,8 +1,25 @@
 import os
+import subprocess
+import json
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from models import Category, Video
 from config import VIDEO_EXTENSIONS
+
+
+def get_video_duration(file_path: str) -> float:
+    """Extract video duration in seconds using ffprobe. Returns 0 on failure."""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", file_path],
+            capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode == 0:
+            info = json.loads(result.stdout)
+            return float(info.get("format", {}).get("duration", 0))
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, ValueError, FileNotFoundError):
+        pass
+    return 0
 
 
 async def scan_category(db: AsyncSession, category: Category):
@@ -33,16 +50,19 @@ async def scan_category(db: AsyncSession, category: Category):
             if existing:
                 existing.file_path = rel_path
                 existing.file_size = file_size
+                existing.duration = get_video_duration(full_path)
                 from datetime import datetime
                 existing.last_scanned_at = datetime.utcnow()
             else:
                 title = os.path.splitext(f)[0]
+                duration = get_video_duration(full_path)
                 video = Video(
                     category_id=category.id,
                     title=title,
                     original_filename=f,
                     file_path=rel_path,
                     file_size=file_size,
+                    duration=duration,
                 )
                 db.add(video)
 
