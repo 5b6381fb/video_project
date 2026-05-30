@@ -56,9 +56,10 @@ const loading = ref(false)  // 登录加载状态
 const error = ref('')        // 错误消息
 
 // 表单数据
+// 默认填充账号密码，直接点登录即可
 const form = reactive({
-  username: '',
-  password: '',
+  username: 'admin',
+  password: 'admin123',
 })
 
 // 表单验证规则
