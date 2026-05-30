@@ -15,7 +15,7 @@
 </template>
 
 <script setup>
-import { darkTheme } from 'naive-ui'
+import { NConfigProvider, NMessageProvider, darkTheme } from 'naive-ui'
 import { useAuthStore } from './stores/auth'
 import AppHeader from './components/AppHeader.vue'
 

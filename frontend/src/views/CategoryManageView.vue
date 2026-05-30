@@ -57,6 +57,7 @@ const rules = {
   folder_path: [{ required: true, message: '请输入文件夹路径' }],
 }
 const editForm = reactive({ name: '' })
+const scanning = ref(null)
 
 const columns = [
   { title: '名称', key: 'name' },
@@ -73,8 +74,6 @@ const columns = [
     },
   },
 ]
-
-const scanning = ref(null)
 
 async function load() {
   const { data } = await categoriesAPI.list()
