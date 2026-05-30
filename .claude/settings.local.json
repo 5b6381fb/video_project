@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "Bash(claude --version)",
+      "Bash(mkdir -p \"g:/code/claude/video_project/.claude/skills\")",
+      "Bash(git clone *)",
+      "Skill(claude-hud:setup)",
+      "Bash(grep -q claude-hud __TRACKED_VAR__/.claude/plugins/installed_plugins.json)",
+      "Bash(command -v node)",
+      "Bash(/c/Program Files/nodejs/node *)",
+      "Bash(stty size *)",
+      "Bash(printf '{\"model\":{\"display_name\":\"DeepSeek-V4-Pro\"},\"context_window\":{\"current_usage\":{\"input_tokens\":50000},\"context_window_size\":200000},\"cwd\":\"/c/Users/admin\"}')",
+      "Bash(bash -c 'cols=$\\(tput cols 2>/dev/null || echo 120\\); export COLUMNS=$\\(\\( ${cols:-120} > 4 ? ${cols:-120} - 4 : 1 \\)\\); plugin_dir=$\\(ls -1d \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"/plugins/cache/*/claude-hud/*/ 2>/dev/null | sort -V | tail -1\\); exec \"/c/Program Files/nodejs/node\" \"${plugin_dir}dist/index.js\"')",
+      "Bash(echo \"EXIT: $?\")",
+      "Bash(bash -c 'cols=$\\(tput cols 2>/dev/null || echo 120\\); echo \"COLUMNS_RAW=$cols\"; export COLUMNS=$\\(\\( ${cols:-120} > 4 ? ${cols:-120} - 4 : 1 \\)\\); echo \"FINAL_COLUMNS=$COLUMNS\"; plugin_dir=$\\(ls -1d \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"/plugins/cache/*/claude-hud/*/ 2>/dev/null | sort -V | tail -1\\); echo \"PLUGIN_DIR=$plugin_dir\"')",
+      "Bash(timeout 3 bash *)",
+      "Read(//d/soft/Git/usr/bin/**)",
+      "Bash(\"D:/soft/Git/usr/bin/bash.exe\" --version)",
+      "Bash(D:/soft/Git/usr/bin/bash.exe -c 'cols=$\\(tput cols 2>/dev/null || echo 120\\); export COLUMNS=$\\(\\( ${cols:-120} > 4 ? ${cols:-120} - 4 : 1 \\)\\); plugin_dir=$\\(ls -1d \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"/plugins/cache/*/claude-hud/*/ 2>/dev/null | sort -V | tail -1\\); exec \"/c/Program Files/nodejs/node\" \"${plugin_dir}dist/index.js\"')",
+      "Bash(bash \"C:/Users/admin/.claude/plugins/cache/claude-plugins-official/superpowers/5.1.0/skills/brainstorming/scripts/start-server.sh\" --project-dir \"g:/code/claude/video_project\")",
+      "Bash(git init *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git config *)"
+    ]
+  }
+}

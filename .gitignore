@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+.venv/
+venv/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Project
+*.db
+*.sqlite3
+.env
+.superpowers/brainstorm/
+uploads/
+
+# Claude
+.claude/skills/
+
+# OS
+.DS_Store
+Thumbs.db
