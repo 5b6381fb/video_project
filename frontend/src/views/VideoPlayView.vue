@@ -3,14 +3,10 @@
     <div class="player-container">
       <video
         ref="playerRef"
-        class="video-js vjs-big-play-centered"
-        controls
-        autoplay
+        class="video-js vjs-big-play-centered vjs-theme-city"
         preload="auto"
         :style="{width:'100%',height:'auto',maxHeight:'70vh',background:'#000'}"
-      >
-        <source :src="streamURL(video.id)" :type="mimeType" />
-      </video>
+      />
     </div>
     <div class="player-info">
       <h1>{{ video.title }}</h1>
@@ -27,7 +23,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { NTag, NButton } from 'naive-ui'
 import { videosAPI, streamURL } from '../api'
@@ -40,24 +36,46 @@ const video = ref(null)
 let player = null
 
 const tagList = computed(() => video.value?.tags?.split(',').filter(Boolean).map(t => t.trim()) || [])
-const mimeType = computed(() => {
-  const name = video.value?.original_filename || ''
-  if (name.endsWith('.mkv')) return 'video/x-matroska'
-  if (name.endsWith('.webm')) return 'video/webm'
+
+function getMimeType(filename) {
+  if (!filename) return 'video/mp4'
+  if (filename.endsWith('.mkv')) return 'video/x-matroska'
+  if (filename.endsWith('.webm')) return 'video/webm'
   return 'video/mp4'
-})
+}
 
 onMounted(async () => {
   const id = parseInt(route.params.id)
   const { data } = await videosAPI.get(id)
   video.value = data
 
+  // Wait for v-if to render the video element
+  await nextTick()
+
+  // Initialize video.js player
+  if (playerRef.value) {
+    player = videojs(playerRef.value, {
+      controls: true,
+      autoplay: true,
+      preload: 'auto',
+      fluid: true,
+      playbackRates: [0.5, 1, 1.25, 1.5, 2],
+      sources: [{
+        src: streamURL(id),
+        type: getMimeType(data.original_filename),
+      }],
+    })
+  }
+
   // Increment play count
   await videosAPI.update(id, {}).catch(() => {})
 })
 
 onUnmounted(() => {
-  if (player) player.dispose()
+  if (player) {
+    player.dispose()
+    player = null
+  }
 })
 
 function formatDuration(sec) {
