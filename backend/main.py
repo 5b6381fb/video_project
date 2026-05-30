@@ -5,7 +5,7 @@ from database import init_db, async_session
 from models import User
 from auth import hash_password
 from config import DEFAULT_USERNAME, DEFAULT_PASSWORD
-from routers import auth, categories, videos, stream, stats
+from routers import auth, categories, videos, stream, stats, hls
 from sqlalchemy import select
 
 
@@ -41,3 +41,4 @@ app.include_router(categories.router)
 app.include_router(videos.router)
 app.include_router(stream.router)
 app.include_router(stats.router)
+app.include_router(hls.router)

@@ -21,6 +21,7 @@ frontend/dist/
 *.sqlite3
 .env
 .superpowers/brainstorm/
+backend/.hls_cache/
 uploads/
 
 # Claude

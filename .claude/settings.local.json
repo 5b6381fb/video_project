@@ -22,7 +22,9 @@
       "Bash(git init *)",
       "Bash(git add *)",
       "Bash(git commit *)",
-      "Bash(git config *)"
+      "Bash(git config *)",
+      "Bash(git --no-pager log --oneline)",
+      "Bash(git --no-pager status)"
     ]
   }
 }
