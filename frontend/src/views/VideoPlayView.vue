@@ -61,20 +61,17 @@ onMounted(async () => {
   const el = playerRef.value
   if (!el) return
 
-  // 先触发后端预热前 4 段（非阻塞）
-  fetch(`/api/hls/${id}/prefetch-parallel?num=4`, { method: 'POST' }).catch(() => {})
-
   if (Hls.isSupported()) {
     hls = new Hls({
-      maxBufferLength: 30,
-      maxMaxBufferLength: 60,
+      maxMaxBufferLength: 4,        // 只需 4 段（8s）缓冲即可播
+      maxBufferSize: 60 * 1000 * 1000,
+      maxBufferHole: 1,
       enableWorker: true,
-      // 关键：降低初始缓冲阈值，只要有一段就开播
-      maxBufferSize: 0,
-      maxBufferHole: 0.5,
-      // 低延迟模式
-      liveSyncDurationCount: 3,
-      lowLatencyMode: false,
+      fragLoadingTimeOut: 15000,    // 给 GPU 编码充足时间
+      manifestLoadingTimeOut: 10000,
+      nudgeMaxRetry: 5,             // seek 时重试 5 次
+      nudgeOffset: 0.3,             // 每次重试移动 0.3s
+      highBufferWatchdogPeriod: 3,  // 缓冲监控 3s
     })
     hls.loadSource(hlsPlaylistURL(id))
     hls.attachMedia(el)
