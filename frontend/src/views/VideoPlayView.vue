@@ -61,25 +61,29 @@ onMounted(async () => {
   const el = playerRef.value
   if (!el) return
 
-  // 后台并行预热 20 段（GPU 8 路并发，1s 段极快）
-  fetch(`/api/hls/${id}/prefetch?num=20`, { method: 'POST' }).catch(() => {})
+  // 触发后台 ffmpeg -c copy 生成全量 HLS
+  fetch(`/api/hls/${id}/start`, { method: 'POST' }).catch(() => {})
+
+  // 等 ffmpeg -c copy 全部完成（15-20s for 2h video）
+  // 必须等 ENDLIST 出现才能获得 VOD 播放体验
+  let ready = false
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`/api/hls/${id}/status`)
+      const s = await r.json()
+      if (s.status === 'ready') { ready = true; break }
+    } catch {}
+    await new Promise(r => setTimeout(r, 500))
+  }
+  if (!ready) return  // 超时
 
   if (Hls.isSupported()) {
     hls = new Hls({
-      // === 激进缓冲策略（1s 段） ===
-      maxBufferLength: 5,            // 缓冲 5 段（5s）即开播
-      maxMaxBufferLength: 10,       // 最多 10 段
-      maxBufferSize: 10 * 1000 * 1000,   // 10MB 上限
-      maxBufferHole: 2,             // 允许 2 段缺口
-      // === 加载超时 ===
-      fragLoadingTimeOut: 12000,    // 单段 12s 超时
-      manifestLoadingTimeOut: 8000,
-      // === 禁用多余功能 ===
+      maxBufferLength: 15,
+      maxMaxBufferLength: 30,
+      maxBufferSize: 60 * 1000 * 1000,
+      maxBufferHole: 2,
       enableWorker: true,
-      // === Seek 优化 ===
-      nudgeMaxRetry: 3,
-      nudgeOffset: 0.2,
-      highBufferWatchdogPeriod: 2,
     })
     hls.loadSource(hlsPlaylistURL(id))
     hls.attachMedia(el)
