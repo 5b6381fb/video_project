@@ -1,3 +1,7 @@
+<!--
+  设置页面
+  - 修改登录密码（需验证旧密码）
+-->
 <template>
   <div class="page">
     <h2>设置</h2>
@@ -11,6 +15,7 @@
         </n-form-item>
         <n-button type="error" :loading="loading" @click="onSubmit">修改密码</n-button>
       </n-form>
+      <!-- 操作结果提示 -->
       <n-alert v-if="msg" :type="msgType" style="margin-top:12px">{{ msg }}</n-alert>
     </n-card>
   </div>
@@ -26,22 +31,28 @@ const rules = {
   oldPassword: [{ required: true, message: '请输入旧密码' }],
   newPassword: [{ required: true, min: 4, message: '新密码至少4位' }],
 }
-const loading = ref(false)
-const msg = ref('')
-const msgType = ref('success')
+const loading = ref(false)     // 提交中状态
+const msg = ref('')            // 操作结果消息
+const msgType = ref('success') // 消息类型（success/error）
 
+/** 提交修改密码 */
 async function onSubmit() {
   loading.value = true
   msg.value = ''
   try {
-    await authAPI.changePassword({ old_password: form.oldPassword, new_password: form.newPassword })
+    await authAPI.changePassword({
+      old_password: form.oldPassword,
+      new_password: form.newPassword,
+    })
     msg.value = '密码已修改'
     msgType.value = 'success'
-    form.oldPassword = ''; form.newPassword = ''
+    form.oldPassword = ''; form.newPassword = ''  // 清空表单
   } catch (e) {
     msg.value = e.response?.data?.detail || '修改失败'
     msgType.value = 'error'
-  } finally { loading.value = false }
+  } finally {
+    loading.value = false
+  }
 }
 </script>
 
