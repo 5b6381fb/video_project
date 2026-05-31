@@ -4,14 +4,10 @@
 <template>
   <div class="player-page" v-if="video">
     <div class="player-container">
-      <div v-if="loading" class="loading-overlay">
-        <div class="spinner"></div>
-      </div>
       <video
         ref="playerRef"
         controls autoplay
         :style="{width:'100%',height:'auto',maxHeight:'70vh',background:'#000'}"
-        @playing="loading = false"
         @ended="onEnded"
       />
     </div>
@@ -41,7 +37,6 @@ import Hls from 'hls.js'
 const route = useRoute()
 const playerRef = ref(null)
 const video = ref(null)
-const loading = ref(true)
 let hls = null
 
 const hlsPlaylistURL = (id) => `/api/hls/${id}/playlist.m3u8`
@@ -132,19 +127,6 @@ function formatSize(bytes) {
   margin-bottom: 20px; background: #000;
   min-height: 200px;
 }
-.loading-overlay {
-  position: absolute; inset: 0;
-  display: flex; align-items: center; justify-content: center;
-  z-index: 10;
-}
-.spinner {
-  width: 32px; height: 32px;
-  border: 3px solid #333;
-  border-top-color: #e50914;
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin { to { transform: rotate(360deg); } }
 .player-info h1 { font-size: 24px; color: #fff; margin-bottom: 12px; }
 .info-meta { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
 .info-stat { color: #999; font-size: 13px; }
