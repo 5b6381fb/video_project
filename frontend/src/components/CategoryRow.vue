@@ -29,7 +29,7 @@ const props = defineProps({
 function onWheel(e) {
   const el = e.currentTarget
   if (!el) return
-  const delta = Math.sign(e.deltaY) * 80  // 一次滚轮移动 80px
+  const delta = Math.sign(e.deltaY) * 240 // 一次滚轮移动 240px（3倍速）
   el.scrollLeft += delta
 }
 </script>
