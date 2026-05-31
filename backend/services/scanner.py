@@ -75,11 +75,12 @@ def extract_cover(file_path: str, duration: float):
             [
                 "ffmpeg", "-y",
                 "-hwaccel", "cuda",
+                "-hwaccel_output_format", "cuda",         # 解码帧留在 GPU
                 "-ss", str(seek_time),
                 "-i", file_path,
-                "-vframes", "1",            # 只取一帧
-                "-vf", "scale=320:-1",      # 缩放宽度 320px，高度自适应
-                "-q:v", "3",                # JPEG 质量（1-31，越小越好）
+                "-vf", "scale_cuda=320:-1,hwdownload,format=nv12", # GPU 缩放 + 回读
+                "-vframes", "1",                          # 只取一帧
+                "-q:v", "3",                              # JPEG 质量（1-31，越小越好）
                 cover_path,
             ],
             capture_output=True,
