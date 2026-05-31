@@ -68,24 +68,31 @@ async def _run_ffmpeg_copy(video_id: int, src: str):
         _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
         if proc.returncode != 0:
             err = stderr.decode("utf-8", "replace")[-300:] if stderr else ""
-            raise RuntimeError(f"ffmpeg failed: {err}")
+            _HLS_STATE[video_id] = {"status": "error", "playlist": pl, "error": err}
+            return
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()
-        raise RuntimeError("timed out")
+        _HLS_STATE[video_id] = {"status": "error", "playlist": None, "error": "ffmpeg timed out"}
+        return
 
     _HLS_STATE[video_id] = {"status": "ready", "playlist": pl, "error": None}
 
 
 async def _start_gen(video_id: int, src: str):
-    """启动后台 ffmpeg（去重）。"""
+    """启动后台 ffmpeg（去重）。检查缓存文件是否实际存在，防止状态不同步。"""
     st = _HLS_STATE.get(video_id)
-    if st and st["status"] in ("generating", "ready"):
-        return
+    pl = _pl(video_id)
+    if st and st["status"] == "ready" and os.path.exists(pl) and os.path.getsize(pl) > 0:
+        return  # 真的就绪了
+    if st and st["status"] == "generating":
+        return  # 正在生成中
 
     async with _GEN_LOCK:
         st = _HLS_STATE.get(video_id)
-        if st and st["status"] in ("generating", "ready"):
+        if st and st["status"] == "ready" and os.path.exists(pl) and os.path.getsize(pl) > 0:
+            return
+        if st and st["status"] == "generating":
             return
         _HLS_STATE[video_id] = {"status": "generating", "playlist": None, "error": None}
         asyncio.create_task(_run_ffmpeg_copy(video_id, src))
