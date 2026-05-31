@@ -4,13 +4,7 @@
 <template>
   <div class="player-page" v-if="video">
     <div class="player-container">
-      <media-player
-        ref="playerRef"
-        :title="video.title"
-        controls
-        autoplay
-        @provider-change="onProviderChange"
-      >
+      <media-player ref="playerRef" :title="video.title" controls autoplay>
         <media-provider></media-provider>
       </media-player>
     </div>
@@ -37,7 +31,8 @@ import { NTag, NButton } from 'naive-ui'
 import { videosAPI } from '../api'
 import Hls from 'hls.js'
 
-// 全局注入 hls.js（Vidstack 自动检测并使用）
+// 全局配置 hls.js，Vidstack 自动使用
+Hls.DefaultConfig.startPosition = 0
 window.Hls = Hls
 
 // 注册 Vidstack 全局播放器（含 media-player / media-provider）
@@ -52,19 +47,6 @@ const hlsPlaylistURL = (id) => `/api/hls/${id}/playlist.m3u8`
 const tagList = computed(() =>
   video.value?.tags?.split(',').filter(Boolean).map(t => t.trim()) || []
 )
-
-/** 配置 Vidstack HLS 参数 */
-function onProviderChange(event) {
-  const provider = event.detail
-  if (provider?.type === 'hls') {
-    provider.config = {
-      maxBufferLength: 30,
-      maxMaxBufferLength: 60,
-      enableWorker: true,
-      startPosition: 0,
-    }
-  }
-}
 
 onMounted(async () => {
   const id = parseInt(route.params.id)

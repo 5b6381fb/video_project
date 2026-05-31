@@ -50,7 +50,7 @@ _SEGMENT_LOCKS = {}
 # LRU 缓存：每段被访问后更新顺序，超出上限驱逐旧段
 _LRU = {}  # video_id → OrderedDict(seg_index → timestamp)
 _LRU_LOCK = asyncio.Lock()
-MAX_SEGMENTS = 120  # 每个视频最多保留 120 段
+MAX_SEGMENTS = 600  # 每个视频最多保留 600 段（10分钟）
 
 
 def _dir(vid: int) -> str:
