@@ -1,19 +1,21 @@
 <!--
-  视频播放页 — hls.js 播放器 + JIT HLS
+  视频播放页 — hls.js + JIT HLS
 
-  流程：
-    1. 页面载入 → 获取 m3u8（0ms，Python 即时计算）
-    2. hls.js 加载 HLS 流 → 请求 seg_00000.ts → 后端 JIT GPU 编码（0.4s）
-    3. 播放中 → 自动预取后续段 → 边播边生成
-    4. 拖动进度条 → 后端仅生成目标段 → 即刻播放
+  预热前 2 段（GPU 并行 ~0.4s）→ hls.js 即时开播
 -->
 <template>
   <div class="player-page" v-if="video">
     <div class="player-container">
+      <!-- 加载中遮罩 -->
+      <div v-if="loading" class="loading-overlay">
+        <n-spin size="large" />
+        <p>加载中...</p>
+      </div>
       <video
         ref="playerRef"
         controls autoplay
         :style="{width:'100%',height:'auto',maxHeight:'70vh',background:'#000'}"
+        @playing="onPlaying"
         @ended="onEnded"
       />
     </div>
@@ -36,13 +38,14 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
-import { NTag, NButton } from 'naive-ui'
+import { NTag, NButton, NSpin } from 'naive-ui'
 import { videosAPI } from '../api'
 import Hls from 'hls.js'
 
 const route = useRoute()
 const playerRef = ref(null)
 const video = ref(null)
+const loading = ref(true)
 let hls = null
 
 const hlsPlaylistURL = (id) => `/api/hls/${id}/playlist.m3u8`
@@ -50,6 +53,10 @@ const hlsPlaylistURL = (id) => `/api/hls/${id}/playlist.m3u8`
 const tagList = computed(() =>
   video.value?.tags?.split(',').filter(Boolean).map(t => t.trim()) || []
 )
+
+function onPlaying() {
+  loading.value = false
+}
 
 onMounted(async () => {
   const id = parseInt(route.params.id)
@@ -60,20 +67,17 @@ onMounted(async () => {
   const el = playerRef.value
   if (!el) return
 
-  // 预热前 5 段：JIT 并行生成（~0.4s/段 × 5 并行 = ~0.5s 全部就绪）
-  // 确保 hls.js 启动时有足够的初始缓冲
-  await Promise.all(
-    [0, 1, 2, 3, 4].map(i =>
-      fetch(`/api/hls/${id}/segment/seg_0000${i}.ts`).catch(() => {})
-    )
-  )
+  // 预热前 2 段（GPU 并行编码 ~0.4s），再启动 hls.js（确保段已缓存）
+  await Promise.all([
+    fetch(`/api/hls/${id}/segment/seg_00000.ts`).catch(() => {}),
+    fetch(`/api/hls/${id}/segment/seg_00001.ts`).catch(() => {}),
+  ])
 
   if (Hls.isSupported()) {
     hls = new Hls({
-      maxBufferLength: 15,
-      maxMaxBufferLength: 30,
+      maxBufferLength: 30,
+      maxMaxBufferLength: 60,
       maxBufferSize: 60 * 1000 * 1000,
-      maxBufferHole: 2,
       enableWorker: true,
       startPosition: 0,
     })
@@ -141,8 +145,17 @@ function formatSize(bytes) {
 <style scoped>
 .player-page { max-width: 1200px; margin: 0 auto; padding: 16px; }
 .player-container {
+  position: relative;
   border-radius: 8px; overflow: hidden;
   margin-bottom: 20px; background: #000;
+  min-height: 200px;
+}
+.loading-overlay {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  z-index: 10; gap: 12px;
+  color: #aaa; font-size: 14px;
 }
 .player-info h1 { font-size: 24px; color: #fff; margin-bottom: 12px; }
 .info-meta {
