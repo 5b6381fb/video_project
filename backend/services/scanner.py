@@ -22,27 +22,26 @@ from config import VIDEO_EXTENSIONS
 
 def get_video_duration(file_path: str) -> float:
     """
-    使用 ffprobe 提取视频时长（秒）
+    使用 ffprobe 提取视频时长（秒）。
 
-    通过 JSON 格式输出直接解析 duration 字段，避免解析文本输出。
+    通过 JSON 格式输出直接解析 duration 字段。
+    使用 binary 模式避免 Windows GBK 编码问题。
     失败时返回 0（不抛出异常，允许扫描继续）。
     """
     try:
         result = subprocess.run(
             [
-                "ffprobe", "-v", "quiet",       # 静默模式
-                "-print_format", "json",         # JSON 格式输出
-                "-show_format", file_path        # 只显示容器格式信息
+                "ffprobe", "-v", "quiet",
+                "-print_format", "json",
+                "-show_format", file_path,
             ],
-            capture_output=True,
-            text=True,
-            timeout=30,  # 单个文件最长 30 秒
+            capture_output=True,       # binary mode（避免 Windows GBK 编码错误）
+            timeout=30,
         )
-        if result.returncode == 0:
-            info = json.loads(result.stdout)
+        if result.returncode == 0 and result.stdout:
+            info = json.loads(result.stdout.decode("utf-8", errors="replace"))
             return float(info.get("format", {}).get("duration", 0))
-    except (subprocess.TimeoutExpired, json.JSONDecodeError, ValueError, FileNotFoundError):
-        # ffprobe 不可用、超时或输出异常 → 静默跳过
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, ValueError, FileNotFoundError, TypeError):
         pass
     return 0
 
