@@ -1,18 +1,20 @@
 """
-HLS 终极方案 — 单一 ffmpeg -c copy，全程零编码
+HLS JIT 实时切片路由 — 按需 GPU 编码，边切边播
 
-原理：
-  - -c copy 复制原始 H.264 流，不重新编码
-  - 单一 ffmpeg 进程生成所有分片，无进程启动开销
-  - 硬盘速度 ~500MB/s → 2 小时视频 < 20 秒全部完成
-  - 首段 1-2 秒内出现，hls.js 即可播放
+策略：
+  1. m3u8 播放列表：Python 从数据库时长即时计算（0ms，无 ffmpeg）
+  2. TS 分片：按需生成 —— 请求到哪一段才 GPU 编码哪一段
+  3. NVENC h264_nvenc p1 + bf=0 + zerolatency → 1 秒段 < 0.2s
+  4. DISCONTINUITY 标记：每个段独立 PTS，hls.js 正确跳转
+  5. LRU 缓存：最多保留 120 段（2 分钟），超出自动驱逐旧段
 """
 import os
 import asyncio
 import shutil
-from pathlib import Path
+import time
+from collections import OrderedDict
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from database import get_db
@@ -21,22 +23,9 @@ from models import Video, Category
 router = APIRouter(prefix="/api/hls", tags=["HLS"])
 
 HLS_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".hls_cache")
-SEGMENT_TIME = 1  # 1 秒段
+SEGMENT_TIME = 1  # 1 秒段，seek 最灵敏
 
-# 生成状态
-_HLS_STATE = {}       # video_id → {"status","playlist","error"}
-_GEN_LOCK = asyncio.Lock()
-
-
-def _dir(vid: int) -> str:
-    return os.path.join(HLS_ROOT, str(vid))
-
-
-def _pl(vid: int) -> str:
-    return os.path.join(_dir(vid), "playlist.m3u8")
-
-
-# NVENC 参数：兼容 MSE 的最快编码路径
+# NVENC 极速参数
 NVENC_ARGS = [
     "-c:v", "h264_nvenc",
     "-preset", "p1",
@@ -45,85 +34,111 @@ NVENC_ARGS = [
     "-b:v", "3M",
     "-maxrate", "4M",
     "-bufsize", "4M",
-    "-bf", "0",              # 无 B 帧 → 解码器立即出图
-    "-g", "30",              # 30 帧 GOP = 1 秒
+    "-bf", "0",
+    "-g", "30",
     "-no-scenecut", "1",
     "-zerolatency", "1",
 ]
 
+# 并发控制
 MAX_PARALLEL = 4
 _SEM = asyncio.Semaphore(MAX_PARALLEL)
 
+# 段生成锁：防止同一段被并发生成
+_SEGMENT_LOCKS = {}
 
-async def _run_ffmpeg_copy(video_id: int, src: str):
-    """
-    NVENC 快速编码生成 HLS 分片。
-    必须重新编码（而非 -c copy）才能让 MSE 正确初始化解码器。
-    """
-    d = _dir(video_id)
-    os.makedirs(d, exist_ok=True)
+# LRU 缓存：每段被访问后更新顺序，超出上限驱逐旧段
+_LRU = {}  # video_id → OrderedDict(seg_index → timestamp)
+_LRU_LOCK = asyncio.Lock()
+MAX_SEGMENTS = 120  # 每个视频最多保留 120 段
 
-    # 清旧
-    for f in os.listdir(d):
-        os.remove(os.path.join(d, f))
 
-    pl = _pl(video_id)
-    async with _SEM:  # 限制并发数，防止 GPU OOM
+def _dir(vid: int) -> str:
+    return os.path.join(HLS_ROOT, str(vid))
+
+
+def _seg_path(vid: int, idx: int) -> str:
+    return os.path.join(_dir(vid), f"seg_{idx:05d}.ts")
+
+
+def _pl_path(vid: int) -> str:
+    return os.path.join(_dir(vid), "playlist.m3u8")
+
+
+def _build_playlist(video_id: int, duration: float) -> str:
+    """纯 Python 计算 m3u8 — 0ms，无 ffmpeg"""
+    full = int(duration // SEGMENT_TIME)
+    rem = duration - (full * SEGMENT_TIME)
+    total = full + (1 if rem > 0.05 else 0)
+    prefix = f"/api/hls/{video_id}/segment/"
+    lines = [
+        "#EXTM3U",
+        "#EXT-X-VERSION:3",
+        f"#EXT-X-TARGETDURATION:{SEGMENT_TIME}",
+        "#EXT-X-MEDIA-SEQUENCE:0",
+        "#EXT-X-PLAYLIST-TYPE:VOD",
+    ]
+    for i in range(total):
+        dur = SEGMENT_TIME if i < full else round(rem, 6)
+        if i > 0:
+            lines.append("#EXT-X-DISCONTINUITY")
+        lines.append(f"#EXTINF:{dur:.6f},")
+        lines.append(f"{prefix}seg_{i:05d}.ts")
+    lines.append("#EXT-X-ENDLIST")
+    return "\n".join(lines) + "\n"
+
+
+async def _touch_lru(video_id: int, seg_index: int):
+    """标记段最近被访问，超出限制则驱逐最旧段"""
+    async with _LRU_LOCK:
+        if video_id not in _LRU:
+            _LRU[video_id] = OrderedDict()
+        _LRU[video_id][seg_index] = time.time()
+        _LRU[video_id].move_to_end(seg_index)
+        while len(_LRU[video_id]) > MAX_SEGMENTS:
+            old, _ = _LRU[video_id].popitem(last=False)
+            old_path = _seg_path(video_id, old)
+            if os.path.exists(old_path):
+                try:
+                    os.remove(old_path)
+                except OSError:
+                    pass
+
+
+async def _generate_segment(video_id: int, src: str, start_time: float, duration: float, seg_path: str) -> bool:
+    """GPU 编码单个 TS 分片（NVENC p1 + CUDA 硬解）"""
+    os.makedirs(os.path.dirname(seg_path), exist_ok=True)
+    tmp = seg_path + ".tmp"
+
+    async with _SEM:
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-y",
             "-hwaccel", "cuda",
             "-hwaccel_output_format", "cuda",
+            "-ss", str(start_time),
             "-i", src,
+            "-t", str(duration),
+            "-output_ts_offset", str(start_time),
             *NVENC_ARGS,
-            "-c:a", "aac", "-b:a", "96k",
-            "-hls_time", str(SEGMENT_TIME),
-            "-hls_list_size", "0",
-            "-hls_segment_filename", os.path.join(d, "seg_%05d.ts"),
-            "-hls_flags", "independent_segments",
-            "-f", "hls",
-            pl,
+            "-c:a", "aac", "-b:a", "64k",
+            "-f", "mpegts",
+            "-muxdelay", "0",
+            tmp,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
+        _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
 
-    try:
-        _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
-        if proc.returncode != 0:
-            err = stderr.decode("utf-8", "replace")[-300:] if stderr else ""
-            _HLS_STATE[video_id] = {"status": "error", "playlist": pl, "error": err}
-            return
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        _HLS_STATE[video_id] = {"status": "error", "playlist": None, "error": "ffmpeg timed out"}
-        return
-
-    _HLS_STATE[video_id] = {"status": "ready", "playlist": pl, "error": None}
+        if proc.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+            os.rename(tmp, seg_path)
+            return True
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        return False
 
 
-async def _start_gen(video_id: int, src: str):
-    """启动后台 ffmpeg（去重）。检查缓存文件是否实际存在，防止状态不同步。"""
-    st = _HLS_STATE.get(video_id)
-    pl = _pl(video_id)
-    if st and st["status"] == "ready" and os.path.exists(pl) and os.path.getsize(pl) > 0:
-        return  # 真的就绪了
-    if st and st["status"] == "generating":
-        return  # 正在生成中
-
-    async with _GEN_LOCK:
-        st = _HLS_STATE.get(video_id)
-        if st and st["status"] == "ready" and os.path.exists(pl) and os.path.getsize(pl) > 0:
-            return
-        if st and st["status"] == "generating":
-            return
-        _HLS_STATE[video_id] = {"status": "generating", "playlist": None, "error": None}
-        asyncio.create_task(_run_ffmpeg_copy(video_id, src))
-
-
-async def _get_src(video_id: int, db) -> str:
-    result = await db.execute(
-        select(Video).where(Video.id == video_id, Video.is_active == True)
-    )
+async def _get_src(video_id: int, db: AsyncSession) -> str:
+    result = await db.execute(select(Video).where(Video.id == video_id, Video.is_active == True))
     video = result.scalar_one_or_none()
     if not video:
         raise HTTPException(404, "Video not found")
@@ -135,111 +150,95 @@ async def _get_src(video_id: int, db) -> str:
     return path
 
 
-def _build_playlist(video_id: int, duration: float) -> str:
-    """Python 构建 m3u8 VOD 播放列表（0ms，不依赖 ffmpeg）"""
-    full = int(duration // SEGMENT_TIME)
-    rem = duration - (full * SEGMENT_TIME)
-    total = full + (1 if rem > 0.05 else 0)
-    lines = [
-        "#EXTM3U",
-        "#EXT-X-VERSION:3",
-        f"#EXT-X-TARGETDURATION:{SEGMENT_TIME}",
-        "#EXT-X-MEDIA-SEQUENCE:0",
-        "#EXT-X-PLAYLIST-TYPE:VOD",
-    ]
-    prefix = f"/api/hls/{video_id}/segment/"
-    for i in range(total):
-        dur = SEGMENT_TIME if i < full else round(rem, 6)
-        if i > 0:
-            lines.append("#EXT-X-DISCONTINUITY")
-        lines.append(f"#EXTINF:{dur:.6f},")
-        lines.append(f"{prefix}seg_{i:05d}.ts")
-    lines.append("#EXT-X-ENDLIST")
-    return "\n".join(lines) + "\n"
-
-
 # ============================== API ==============================
-
-@router.post("/{video_id}/start")
-async def hls_start(video_id: int, db: AsyncSession = Depends(get_db)):
-    """触发后台 HLS 生成（-c copy）。已有缓存则跳过。"""
-    st = _HLS_STATE.get(video_id)
-    if st and st["status"] == "ready" and os.path.exists(os.path.join(_dir(video_id), "playlist.m3u8")):
-        return {"status": "ready"}
-    src = await _get_src(video_id, db)
-    await _start_gen(video_id, src)
-    return {"status": "started"}
-
 
 @router.get("/{video_id}/playlist.m3u8")
 async def hls_playlist(video_id: int, db: AsyncSession = Depends(get_db)):
-    """
-    返回 m3u8 播放列表（VOD 模式，基于数据库时长即时计算）。
-
-    不等 ffmpeg 完成！只要有 playlist 文件（ffmpeg 开始写入时就有）
-    就动态重写段名并返回。未生成的段 hls.js 收 404 会自动跳过。
-    """
-    pl = _pl(video_id)
-    # 优先级：ffmpeg 写入的 live playlist > Python 计算的 > 503
-    if os.path.exists(pl) and os.path.getsize(pl) > 0:
-        from fastapi.responses import Response
-        prefix = f"/api/hls/{video_id}/segment/"
-        with open(pl) as f:
-            lines = f.readlines()
-        new_lines = []
-        for line in lines:
-            if line.startswith("seg_") and line.endswith(".ts\n"):
-                new_lines.append(prefix + line)
-            else:
-                new_lines.append(line)
-        return Response("".join(new_lines), media_type="application/vnd.apple.mpegurl",
-            headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"})
-
-    # ffmpeg 还没开始 → 用 Python 即时计算（0ms）
-    result = await db.execute(
-        select(Video).where(Video.id == video_id, Video.is_active == True)
-    )
+    """m3u8 播放列表（Python 即时计算，0ms）"""
+    result = await db.execute(select(Video).where(Video.id == video_id, Video.is_active == True))
     video = result.scalar_one_or_none()
-    if not video or video.duration <= 0:
-        raise HTTPException(503, detail="playlist not ready", headers={"Retry-After": "1"})
+    if not video:
+        raise HTTPException(404, "Video not found")
+    if video.duration <= 0:
+        raise HTTPException(500, "Unknown duration")
 
-    from fastapi.responses import Response
     content = _build_playlist(video_id, video.duration)
     return Response(content, media_type="application/vnd.apple.mpegurl",
         headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"})
 
 
 @router.get("/{video_id}/segment/{seg_name:path}")
-async def hls_segment(video_id: int, seg_name: str):
-    """返回单个 TS 分片。不存在 → 404（hls.js 稍后重试）。"""
+async def hls_segment(video_id: int, seg_name: str, db: AsyncSession = Depends(get_db)):
+    """按需生成单个 TS 分片（JIT 实时切片，~0.2s）"""
     seg_name = os.path.basename(seg_name)
-    path = os.path.join(_dir(video_id), seg_name)
+    if not (seg_name.startswith("seg_") and seg_name.endswith(".ts")):
+        raise HTTPException(400, "Bad segment name")
 
-    # 安全检查
-    if os.path.realpath(path) != os.path.abspath(path) or not os.path.realpath(path).startswith(os.path.realpath(_dir(video_id))):
-        raise HTTPException(403)
+    try:
+        seg_index = int(seg_name[4:-3])
+    except ValueError:
+        raise HTTPException(400, "Bad segment index")
 
-    if os.path.exists(path) and os.path.getsize(path) > 0:
-        return FileResponse(path, media_type="video/mp2t",
+    seg_path = _seg_path(video_id, seg_index)
+    lock_key = (video_id, seg_index)
+
+    # 缓存命中 → 更新 LRU 并直接返回
+    if os.path.exists(seg_path) and os.path.getsize(seg_path) > 0:
+        await _touch_lru(video_id, seg_index)
+        return FileResponse(seg_path, media_type="video/mp2t",
             headers={"Cache-Control": "public, max-age=86400", "Access-Control-Allow-Origin": "*"})
 
-    raise HTTPException(404, detail="segment not ready")
+    # 未缓存 → 创建段级锁（防止并发重复生成）
+    if lock_key not in _SEGMENT_LOCKS:
+        _SEGMENT_LOCKS[lock_key] = asyncio.Lock()
+
+    async with _SEGMENT_LOCKS[lock_key]:
+        # 双重检查
+        if os.path.exists(seg_path) and os.path.getsize(seg_path) > 0:
+            await _touch_lru(video_id, seg_index)
+            return FileResponse(seg_path, media_type="video/mp2t",
+                headers={"Cache-Control": "public, max-age=86400", "Access-Control-Allow-Origin": "*"})
+
+        # 查源文件
+        src = await _get_src(video_id, db)
+
+        # 计算此段的起止时间
+        start = seg_index * SEGMENT_TIME
+        result = await db.execute(select(Video).where(Video.id == video_id))
+        v = result.scalar_one()
+        full_segs = int(v.duration // SEGMENT_TIME)
+        if seg_index < full_segs:
+            dur = SEGMENT_TIME
+        elif seg_index == full_segs:
+            dur = max(0.05, v.duration - start)
+        else:
+            raise HTTPException(416, "Segment out of range")
+
+        # GPU 生成
+        ok = await _generate_segment(video_id, src, start, dur, seg_path)
+        if not ok:
+            raise HTTPException(500, "Segment generation failed")
+
+    _SEGMENT_LOCKS.pop(lock_key, None)
+    await _touch_lru(video_id, seg_index)
+
+    return FileResponse(seg_path, media_type="video/mp2t",
+        headers={"Cache-Control": "public, max-age=86400", "Access-Control-Allow-Origin": "*"})
 
 
 @router.get("/{video_id}/status")
 async def hls_status(video_id: int):
-    """查询生成状态"""
-    st = _HLS_STATE.get(video_id)
+    """查询某视频的 HLS 缓存状况"""
     d = _dir(video_id)
     segs = len([f for f in os.listdir(d) if f.startswith("seg_")]) if os.path.exists(d) else 0
-    if st:
-        return {"status": st["status"], "segments": segs, "playlist": os.path.exists(_pl(video_id))}
-    return {"status": "none", "segments": segs, "playlist": os.path.exists(_pl(video_id))}
+    return {"cached_segments": segs}
 
 
 @router.delete("/{video_id}")
 async def hls_cleanup(video_id: int):
-    if os.path.exists(_dir(video_id)):
-        shutil.rmtree(_dir(video_id), ignore_errors=True)
-    _HLS_STATE.pop(video_id, None)
+    """清除 HLS 缓存"""
+    d = _dir(video_id)
+    if os.path.exists(d):
+        shutil.rmtree(d, ignore_errors=True)
+    _LRU.pop(video_id, None)
     return {"message": "cleared"}

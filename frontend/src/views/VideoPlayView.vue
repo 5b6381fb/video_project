@@ -69,18 +69,9 @@ onMounted(async () => {
   const el = playerRef.value
   if (!el) return
 
-  // 触发后台 NVENC HLS 生成
-  fetch(`/api/hls/${id}/start`, { method: 'POST' }).catch(() => {})
-
-  // 等 ffmpeg NVENC 生成完毕（约 20s），然后加载完整 VOD 播放列表
-  for (let i = 0; i < 120; i++) {
-    try {
-      const r = await fetch(`/api/hls/${id}/status`)
-      const s = await r.json()
-      if (s.status === 'ready' && s.playlist) { hlsReady.value = true; break }
-    } catch {}
-    await new Promise(r => setTimeout(r, 500))
-  }
+  // JIT 实时切片：播放列表即时计算（0ms），段按需 GPU 编码（0.2s/段）
+  // 无需等待，hls.js 加载 playlist 后请求段时后端才编码
+  hlsReady.value = true
 
   if (Hls.isSupported()) {
     hls = new Hls({
