@@ -80,7 +80,9 @@ def _build_playlist(video_id: int, duration: float) -> str:
     ]
     for i in range(total):
         dur = SEGMENT_TIME if i < full else round(rem, 6)
-        # 不添加 DISCONTINUITY：-output_ts_offset 保证了 PTS 连续性
+        # 每个段独立编码 PTS 从 0 开始，需 DISCONTINUITY 告知 hls.js
+        if i > 0:
+            lines.append("#EXT-X-DISCONTINUITY")
         lines.append(f"#EXTINF:{dur:.6f},")
         lines.append(f"{prefix}seg_{i:05d}.ts")
     lines.append("#EXT-X-ENDLIST")
@@ -105,7 +107,11 @@ async def _touch_lru(video_id: int, seg_index: int):
 
 
 async def _generate_segment(video_id: int, src: str, start_time: float, duration: float, seg_path: str) -> bool:
-    """GPU 编码单个 TS 分片（NVENC p1 + CUDA 硬解），无并发限制"""
+    """GPU 编码单个 TS 分片（NVENC p1 + CUDA 硬解）
+
+    每个段独立编码，PTS 从 0 开始。m3u8 中 DISCONTINUITY 标记
+    告知 hls.js 时间戳不连续。
+    """
     os.makedirs(os.path.dirname(seg_path), exist_ok=True)
     tmp = seg_path + ".tmp"
 
@@ -116,7 +122,7 @@ async def _generate_segment(video_id: int, src: str, start_time: float, duration
         "-ss", str(start_time),
         "-i", src,
         "-t", str(duration),
-        "-output_ts_offset", str(start_time),
+        "-muxdelay", "0",
         *NVENC_ARGS,
         "-c:a", "aac", "-b:a", "64k",
         "-f", "mpegts",

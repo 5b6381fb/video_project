@@ -1,12 +1,9 @@
 <!--
-  视频播放页 — hls.js + JIT HLS
-
-  预热前 2 段（GPU 并行 ~0.4s）→ hls.js 即时开播
+  视频播放页 — hls.js 播放器 + JIT HLS（NVENC 实时切片）
 -->
 <template>
   <div class="player-page" v-if="video">
     <div class="player-container">
-      <!-- 加载中遮罩 -->
       <div v-if="loading" class="loading-overlay">
         <n-spin size="large" />
         <p>加载中...</p>
@@ -15,7 +12,7 @@
         ref="playerRef"
         controls autoplay
         :style="{width:'100%',height:'auto',maxHeight:'70vh',background:'#000'}"
-        @playing="onPlaying"
+        @playing="loading = false"
         @ended="onEnded"
       />
     </div>
@@ -54,10 +51,6 @@ const tagList = computed(() =>
   video.value?.tags?.split(',').filter(Boolean).map(t => t.trim()) || []
 )
 
-function onPlaying() {
-  loading.value = false
-}
-
 onMounted(async () => {
   const id = parseInt(route.params.id)
   const { data } = await videosAPI.get(id)
@@ -67,7 +60,7 @@ onMounted(async () => {
   const el = playerRef.value
   if (!el) return
 
-  // 预热前 2 段（GPU 并行编码 ~0.4s），再启动 hls.js（确保段已缓存）
+  // 预热前 2 段（GPU 并行 ~0.4s）
   await Promise.all([
     fetch(`/api/hls/${id}/segment/seg_00000.ts`).catch(() => {}),
     fetch(`/api/hls/${id}/segment/seg_00001.ts`).catch(() => {}),
@@ -91,13 +84,9 @@ onMounted(async () => {
 
     hls.on(Hls.Events.ERROR, (_event, data) => {
       if (data.fatal) {
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          hls.startLoad()
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          hls.recoverMediaError()
-        } else {
-          destroyHLS()
-        }
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad()
+        else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError()
+        else destroyHLS()
       }
     })
   } else if (el.canPlayType('application/vnd.apple.mpegurl')) {
@@ -158,13 +147,7 @@ function formatSize(bytes) {
   color: #aaa; font-size: 14px;
 }
 .player-info h1 { font-size: 24px; color: #fff; margin-bottom: 12px; }
-.info-meta {
-  display: flex; align-items: center; gap: 16px;
-  flex-wrap: wrap; margin-bottom: 12px;
-}
+.info-meta { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
 .info-stat { color: #999; font-size: 13px; }
-.info-desc {
-  color: #bbb; font-size: 14px; line-height: 1.6;
-  margin-bottom: 16px;
-}
+.info-desc { color: #bbb; font-size: 14px; line-height: 1.6; margin-bottom: 16px; }
 </style>
