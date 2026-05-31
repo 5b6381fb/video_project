@@ -50,7 +50,7 @@ _SEGMENT_LOCKS = {}
 # LRU 缓存：每段被访问后更新顺序，超出上限驱逐旧段
 _LRU = {}  # video_id → OrderedDict(seg_index → timestamp)
 _LRU_LOCK = asyncio.Lock()
-MAX_SEGMENTS = 600  # 每个视频最多保留 600 段（10分钟）
+MAX_SEGMENTS = 6000  # 每个视频最多保留 6000 段（100 分钟）
 
 
 def _dir(vid: int) -> str:
@@ -80,9 +80,7 @@ def _build_playlist(video_id: int, duration: float) -> str:
     ]
     for i in range(total):
         dur = SEGMENT_TIME if i < full else round(rem, 6)
-        # 每个段独立编码 PTS 从 0 开始，需 DISCONTINUITY 告知 hls.js
-        if i > 0:
-            lines.append("#EXT-X-DISCONTINUITY")
+        # -output_ts_offset 保证 PTS 连续，无需 DISCONTINUITY
         lines.append(f"#EXTINF:{dur:.6f},")
         lines.append(f"{prefix}seg_{i:05d}.ts")
     lines.append("#EXT-X-ENDLIST")
@@ -90,21 +88,28 @@ def _build_playlist(video_id: int, duration: float) -> str:
 
 
 async def _touch_lru(video_id: int, seg_index: int):
-    """标记段最近被访问。超出限制驱逐旧段（仅当真的超过上限时）。"""
+    """标记段最近被访问。超出限制驱逐旧段。"""
+    global _LRU
+    n = seg_index  # 用于闭包
     async with _LRU_LOCK:
         if video_id not in _LRU:
             _LRU[video_id] = OrderedDict()
+        # 调试：打印当前 LRU 状态
+        old_len = len(_LRU[video_id])
         _LRU[video_id][seg_index] = time.time()
         _LRU[video_id].move_to_end(seg_index)
-        # 仅在超出上限时驱逐
-        while len(_LRU[video_id]) > MAX_SEGMENTS:
-            old, _ = _LRU[video_id].popitem(last=False)
-            old_path = _seg_path(video_id, old)
-            try:
-                if os.path.exists(old_path):
-                    os.remove(old_path)
-            except OSError:
-                pass
+        # 检查是否意外触发驱逐
+        if len(_LRU[video_id]) > MAX_SEGMENTS:
+            import logging
+            logging.warning(f"LRU evict for video {video_id}: {len(_LRU[video_id])} > {MAX_SEGMENTS}")
+            while len(_LRU[video_id]) > MAX_SEGMENTS:
+                old, _ = _LRU[video_id].popitem(last=False)
+                old_path = _seg_path(video_id, old)
+                try:
+                    if os.path.exists(old_path):
+                        os.remove(old_path)
+                except OSError:
+                    pass
 
 
 async def _generate_segment(video_id: int, src: str, start_time: float, duration: float, seg_path: str) -> bool:
@@ -123,6 +128,7 @@ async def _generate_segment(video_id: int, src: str, start_time: float, duration
         "-ss", str(start_time),
         "-i", src,
         "-t", str(duration),
+        "-output_ts_offset", str(start_time),  # PTS 连续，无需 DISCONTINUITY
         "-muxdelay", "0",
         *NVENC_ARGS,
         "-c:a", "aac", "-b:a", "64k",
@@ -189,9 +195,8 @@ async def hls_segment(video_id: int, seg_name: str, db: AsyncSession = Depends(g
 
     # 缓存命中 → 更新 LRU 并直接返回
     if os.path.exists(seg_path) and os.path.getsize(seg_path) > 0:
-        await _touch_lru(video_id, seg_index)
         return FileResponse(seg_path, media_type="video/mp2t",
-            headers={"Cache-Control": "public, max-age=86400", "Access-Control-Allow-Origin": "*"})
+            headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"})
 
     # 未缓存 → 创建段级锁（防止并发重复生成）
     if lock_key not in _SEGMENT_LOCKS:
@@ -200,9 +205,8 @@ async def hls_segment(video_id: int, seg_name: str, db: AsyncSession = Depends(g
     async with _SEGMENT_LOCKS[lock_key]:
         # 双重检查
         if os.path.exists(seg_path) and os.path.getsize(seg_path) > 0:
-            await _touch_lru(video_id, seg_index)
             return FileResponse(seg_path, media_type="video/mp2t",
-                headers={"Cache-Control": "public, max-age=86400", "Access-Control-Allow-Origin": "*"})
+                headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"})
 
         # 查源文件
         src = await _get_src(video_id, db)
@@ -225,10 +229,10 @@ async def hls_segment(video_id: int, seg_name: str, db: AsyncSession = Depends(g
             raise HTTPException(500, "Segment generation failed")
 
     _SEGMENT_LOCKS.pop(lock_key, None)
-    await _touch_lru(video_id, seg_index)
+    # await _touch_lru(video_id, seg_index)  # 调试：临时禁用 LRU
 
     return FileResponse(seg_path, media_type="video/mp2t",
-        headers={"Cache-Control": "public, max-age=86400", "Access-Control-Allow-Origin": "*"})
+        headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"})
 
 
 @router.get("/{video_id}/status")
