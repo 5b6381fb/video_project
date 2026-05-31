@@ -109,6 +109,22 @@ async def update_video(
     return VideoResponse.model_validate(video)
 
 
+@router.post("/{video_id}/play")
+async def play_video(
+    video_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """记录播放次数 +1"""
+    result = await db.execute(select(Video).where(Video.id == video_id))
+    video = result.scalar_one_or_none()
+    if not video:
+        raise HTTPException(status_code=404, detail="Video not found")
+    video.play_count += 1
+    await db.commit()
+    return {"play_count": video.play_count}
+
+
 @router.delete("/{video_id}")
 async def delete_video(
     video_id: int,

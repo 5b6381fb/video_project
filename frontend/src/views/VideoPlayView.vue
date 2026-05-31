@@ -82,7 +82,7 @@ onMounted(async () => {
     el.play().catch(() => {})
   }
 
-  await videosAPI.update(id, {}).catch(() => {})
+  videosAPI.play(id).catch(() => {})
 })
 
 function destroyHLS() {

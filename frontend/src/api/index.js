@@ -65,6 +65,7 @@ export const videosAPI = {
   list: (params) => api.get('/videos', { params }),           // GET 视频列表（含筛选/排序/分页）
   get: (id) => api.get(`/videos/${id}`),                      // GET 视频详情
   update: (id, data) => api.put(`/videos/${id}`, data),       // PUT 更新视频数据
+  play: (id) => api.post(`/videos/${id}/play`),               // POST 播放计数 +1
   delete: (id) => api.delete(`/videos/${id}`),                // DELETE 软删除视频
 }
 
