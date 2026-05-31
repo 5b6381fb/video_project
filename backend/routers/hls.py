@@ -41,7 +41,7 @@ NVENC_ARGS = [
 ]
 
 # 并发控制
-MAX_PARALLEL = 4
+MAX_PARALLEL = 12  # RTX 4070 可同时跑 12 路 NVENC
 _SEM = asyncio.Semaphore(MAX_PARALLEL)
 
 # 段生成锁：防止同一段被并发生成
@@ -80,8 +80,7 @@ def _build_playlist(video_id: int, duration: float) -> str:
     ]
     for i in range(total):
         dur = SEGMENT_TIME if i < full else round(rem, 6)
-        if i > 0:
-            lines.append("#EXT-X-DISCONTINUITY")
+        # 不添加 DISCONTINUITY：-output_ts_offset 保证了 PTS 连续性
         lines.append(f"#EXTINF:{dur:.6f},")
         lines.append(f"{prefix}seg_{i:05d}.ts")
     lines.append("#EXT-X-ENDLIST")
@@ -106,35 +105,34 @@ async def _touch_lru(video_id: int, seg_index: int):
 
 
 async def _generate_segment(video_id: int, src: str, start_time: float, duration: float, seg_path: str) -> bool:
-    """GPU 编码单个 TS 分片（NVENC p1 + CUDA 硬解）"""
+    """GPU 编码单个 TS 分片（NVENC p1 + CUDA 硬解），无并发限制"""
     os.makedirs(os.path.dirname(seg_path), exist_ok=True)
     tmp = seg_path + ".tmp"
 
-    async with _SEM:
-        proc = await asyncio.create_subprocess_exec(
-            "ffmpeg", "-y",
-            "-hwaccel", "cuda",
-            "-hwaccel_output_format", "cuda",
-            "-ss", str(start_time),
-            "-i", src,
-            "-t", str(duration),
-            "-output_ts_offset", str(start_time),
-            *NVENC_ARGS,
-            "-c:a", "aac", "-b:a", "64k",
-            "-f", "mpegts",
-            "-muxdelay", "0",
-            tmp,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-y",
+        "-hwaccel", "cuda",
+        "-hwaccel_output_format", "cuda",
+        "-ss", str(start_time),
+        "-i", src,
+        "-t", str(duration),
+        "-output_ts_offset", str(start_time),
+        *NVENC_ARGS,
+        "-c:a", "aac", "-b:a", "64k",
+        "-f", "mpegts",
+        "-muxdelay", "0",
+        tmp,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
 
-        if proc.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
-            os.rename(tmp, seg_path)
-            return True
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        return False
+    if proc.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+        os.rename(tmp, seg_path)
+        return True
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    return False
 
 
 async def _get_src(video_id: int, db: AsyncSession) -> str:

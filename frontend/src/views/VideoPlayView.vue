@@ -1,24 +1,17 @@
 <!--
-  视频播放页 — HLS + NVENC 编码
+  视频播放页 — hls.js 播放器 + JIT HLS
 
   流程：
-    1. 页面载入 → 触发后台 NVENC 编码（约 20s / 5min 视频）
-    2. 显示加载进度动画
-    3. 编码完成 → hls.js 加载完整 VOD 播放列表 → 即时播放
-    4. 后续播放直接命中缓存，无需等待
+    1. 页面载入 → 获取 m3u8（0ms，Python 即时计算）
+    2. hls.js 加载 HLS 流 → 请求 seg_00000.ts → 后端 JIT GPU 编码（0.4s）
+    3. 播放中 → 自动预取后续段 → 边播边生成
+    4. 拖动进度条 → 后端仅生成目标段 → 即刻播放
 -->
 <template>
   <div class="player-page" v-if="video">
     <div class="player-container">
-      <!-- NVENC 编码中显示加载提示 -->
-      <div v-if="!hlsReady" class="hls-loading">
-        <n-spin size="large" />
-        <p>正在预处理视频，请稍候...</p>
-        <p class="hls-loading-sub">首次播放需要约 20 秒，之后即开即播</p>
-      </div>
       <video
         ref="playerRef"
-        v-show="hlsReady"
         controls autoplay
         :style="{width:'100%',height:'auto',maxHeight:'70vh',background:'#000'}"
         @ended="onEnded"
@@ -43,19 +36,17 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
-import { NTag, NButton, NSpin } from 'naive-ui'
+import { NTag, NButton } from 'naive-ui'
 import { videosAPI } from '../api'
 import Hls from 'hls.js'
 
 const route = useRoute()
 const playerRef = ref(null)
 const video = ref(null)
-const hlsReady = ref(false)  // NVENC 编码完成后设置为 true
 let hls = null
 
 const hlsPlaylistURL = (id) => `/api/hls/${id}/playlist.m3u8`
 
-/** 标签列表 */
 const tagList = computed(() =>
   video.value?.tags?.split(',').filter(Boolean).map(t => t.trim()) || []
 )
@@ -69,9 +60,13 @@ onMounted(async () => {
   const el = playerRef.value
   if (!el) return
 
-  // JIT 实时切片：播放列表即时计算（0ms），段按需 GPU 编码（0.2s/段）
-  // 无需等待，hls.js 加载 playlist 后请求段时后端才编码
-  hlsReady.value = true
+  // 预热前 5 段：JIT 并行生成（~0.4s/段 × 5 并行 = ~0.5s 全部就绪）
+  // 确保 hls.js 启动时有足够的初始缓冲
+  await Promise.all(
+    [0, 1, 2, 3, 4].map(i =>
+      fetch(`/api/hls/${id}/segment/seg_0000${i}.ts`).catch(() => {})
+    )
+  )
 
   if (Hls.isSupported()) {
     hls = new Hls({
@@ -80,13 +75,13 @@ onMounted(async () => {
       maxBufferSize: 60 * 1000 * 1000,
       maxBufferHole: 2,
       enableWorker: true,
-      startPosition: 0,  // 强制从 0 秒开始（忽略 live playlist 的默认尾端位置）
+      startPosition: 0,
     })
     hls.loadSource(hlsPlaylistURL(id))
     hls.attachMedia(el)
 
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
-      hls.startLoad(0)  // 从 0 位置开始加载
+      hls.startLoad(0)
       el.play().catch(() => {})
     })
 
@@ -102,7 +97,6 @@ onMounted(async () => {
       }
     })
   } else if (el.canPlayType('application/vnd.apple.mpegurl')) {
-    // Safari 原生 HLS
     el.src = hlsPlaylistURL(id)
     el.play().catch(() => {})
   }
@@ -147,20 +141,9 @@ function formatSize(bytes) {
 <style scoped>
 .player-page { max-width: 1200px; margin: 0 auto; padding: 16px; }
 .player-container {
-  position: relative;
   border-radius: 8px; overflow: hidden;
   margin-bottom: 20px; background: #000;
-  min-height: 300px;
 }
-.hls-loading {
-  position: absolute; inset: 0;
-  display: flex; flex-direction: column;
-  align-items: center; justify-content: center;
-  z-index: 10; gap: 16px;
-  color: #aaa;
-}
-.hls-loading p { margin: 0; font-size: 14px; }
-.hls-loading-sub { font-size: 12px !important; color: #666; }
 .player-info h1 { font-size: 24px; color: #fff; margin-bottom: 12px; }
 .info-meta {
   display: flex; align-items: center; gap: 16px;
