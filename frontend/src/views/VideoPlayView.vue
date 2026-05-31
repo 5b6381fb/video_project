@@ -1,20 +1,18 @@
 <!--
-  视频播放页 — hls.js 播放器 + JIT HLS（NVENC 实时切片）
+  视频播放页 — Vidstack 播放器 + JIT HLS
 -->
 <template>
   <div class="player-page" v-if="video">
     <div class="player-container">
-      <div v-if="loading" class="loading-overlay">
-        <n-spin size="large" />
-        <p>加载中...</p>
-      </div>
-      <video
+      <media-player
         ref="playerRef"
-        controls autoplay
-        :style="{width:'100%',height:'auto',maxHeight:'70vh',background:'#000'}"
-        @playing="loading = false"
-        @ended="onEnded"
-      />
+        :title="video.title"
+        controls
+        autoplay
+        @provider-change="onProviderChange"
+      >
+        <media-provider></media-provider>
+      </media-player>
     </div>
 
     <div class="player-info">
@@ -33,17 +31,21 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { NTag, NButton, NSpin } from 'naive-ui'
+import { NTag, NButton } from 'naive-ui'
 import { videosAPI } from '../api'
 import Hls from 'hls.js'
+
+// 全局注入 hls.js（Vidstack 自动检测并使用）
+window.Hls = Hls
+
+// 注册 Vidstack 全局播放器（含 media-player / media-provider）
+import 'vidstack/global/player'
 
 const route = useRoute()
 const playerRef = ref(null)
 const video = ref(null)
-const loading = ref(true)
-let hls = null
 
 const hlsPlaylistURL = (id) => `/api/hls/${id}/playlist.m3u8`
 
@@ -51,14 +53,23 @@ const tagList = computed(() =>
   video.value?.tags?.split(',').filter(Boolean).map(t => t.trim()) || []
 )
 
+/** 配置 Vidstack HLS 参数 */
+function onProviderChange(event) {
+  const provider = event.detail
+  if (provider?.type === 'hls') {
+    provider.config = {
+      maxBufferLength: 30,
+      maxMaxBufferLength: 60,
+      enableWorker: true,
+      startPosition: 0,
+    }
+  }
+}
+
 onMounted(async () => {
   const id = parseInt(route.params.id)
   const { data } = await videosAPI.get(id)
   video.value = data
-  await nextTick()
-
-  const el = playerRef.value
-  if (!el) return
 
   // 预热前 2 段（GPU 并行 ~0.4s）
   await Promise.all([
@@ -66,53 +77,17 @@ onMounted(async () => {
     fetch(`/api/hls/${id}/segment/seg_00001.ts`).catch(() => {}),
   ])
 
-  if (Hls.isSupported()) {
-    hls = new Hls({
-      maxBufferLength: 30,
-      maxMaxBufferLength: 60,
-      maxBufferSize: 60 * 1000 * 1000,
-      enableWorker: true,
-      startPosition: 0,
-    })
-    hls.loadSource(hlsPlaylistURL(id))
-    hls.attachMedia(el)
-
-    hls.on(Hls.Events.MANIFEST_PARSED, () => {
-      hls.startLoad(0)
-      el.play().catch(() => {})
-    })
-
-    hls.on(Hls.Events.ERROR, (_event, data) => {
-      if (data.fatal) {
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad()
-        else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError()
-        else destroyHLS()
-      }
-    })
-  } else if (el.canPlayType('application/vnd.apple.mpegurl')) {
-    el.src = hlsPlaylistURL(id)
-    el.play().catch(() => {})
+  // 设置播放源
+  const player = playerRef.value
+  if (player) {
+    player.src = {
+      src: hlsPlaylistURL(id),
+      type: 'application/x-mpegurl',
+    }
   }
 
   await videosAPI.update(id, {}).catch(() => {})
 })
-
-function destroyHLS() {
-  if (hls) { hls.destroy(); hls = null }
-}
-
-onUnmounted(() => {
-  destroyHLS()
-  if (playerRef.value) {
-    playerRef.value.pause()
-    playerRef.value.removeAttribute('src')
-    playerRef.value.load()
-  }
-})
-
-function onEnded() {
-  if (video.value) video.value.play_count++
-}
 
 function formatDuration(sec) {
   if (!sec) return '--'
@@ -131,20 +106,16 @@ function formatSize(bytes) {
 }
 </script>
 
+<style>
+media-player { --media-brand: #e50914; width: 100%; display: block; }
+media-player:not([audio]) { max-height: 70vh; }
+</style>
+
 <style scoped>
 .player-page { max-width: 1200px; margin: 0 auto; padding: 16px; }
 .player-container {
-  position: relative;
   border-radius: 8px; overflow: hidden;
   margin-bottom: 20px; background: #000;
-  min-height: 200px;
-}
-.loading-overlay {
-  position: absolute; inset: 0;
-  display: flex; flex-direction: column;
-  align-items: center; justify-content: center;
-  z-index: 10; gap: 12px;
-  color: #aaa; font-size: 14px;
 }
 .player-info h1 { font-size: 24px; color: #fff; margin-bottom: 12px; }
 .info-meta { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
