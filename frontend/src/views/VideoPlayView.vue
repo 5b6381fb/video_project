@@ -61,21 +61,17 @@ onMounted(async () => {
   const el = playerRef.value
   if (!el) return
 
-  // 触发后台 ffmpeg -c copy 生成全量 HLS
+  // 触发后台 ffmpeg -c copy，等首段就绪后立即播放
   fetch(`/api/hls/${id}/start`, { method: 'POST' }).catch(() => {})
 
-  // 等 ffmpeg -c copy 全部完成（15-20s for 2h video）
-  // 必须等 ENDLIST 出现才能获得 VOD 播放体验
-  let ready = false
-  for (let i = 0; i < 60; i++) {
+  // 等 seg_00000 出现（ffmpeg -c copy 首段 ~1-2s）
+  for (let i = 0; i < 20; i++) {
     try {
-      const r = await fetch(`/api/hls/${id}/status`)
-      const s = await r.json()
-      if (s.status === 'ready') { ready = true; break }
+      const r = await fetch(`/api/hls/${id}/segment/seg_00000.ts`)
+      if (r.ok) break
     } catch {}
-    await new Promise(r => setTimeout(r, 500))
+    await new Promise(r => setTimeout(r, 200))
   }
-  if (!ready) return  // 超时
 
   if (Hls.isSupported()) {
     hls = new Hls({
@@ -84,11 +80,13 @@ onMounted(async () => {
       maxBufferSize: 60 * 1000 * 1000,
       maxBufferHole: 2,
       enableWorker: true,
+      startPosition: 0,  // 强制从 0 秒开始（忽略 live playlist 的默认尾端位置）
     })
     hls.loadSource(hlsPlaylistURL(id))
     hls.attachMedia(el)
 
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      hls.startLoad(0)  // 从 0 位置开始加载
       el.play().catch(() => {})
     })
 

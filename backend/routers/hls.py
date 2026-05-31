@@ -106,6 +106,29 @@ async def _get_src(video_id: int, db) -> str:
     return path
 
 
+def _build_playlist(video_id: int, duration: float) -> str:
+    """Python 构建 m3u8 VOD 播放列表（0ms，不依赖 ffmpeg）"""
+    full = int(duration // SEGMENT_TIME)
+    rem = duration - (full * SEGMENT_TIME)
+    total = full + (1 if rem > 0.05 else 0)
+    lines = [
+        "#EXTM3U",
+        "#EXT-X-VERSION:3",
+        f"#EXT-X-TARGETDURATION:{SEGMENT_TIME}",
+        "#EXT-X-MEDIA-SEQUENCE:0",
+        "#EXT-X-PLAYLIST-TYPE:VOD",
+    ]
+    prefix = f"/api/hls/{video_id}/segment/"
+    for i in range(total):
+        dur = SEGMENT_TIME if i < full else round(rem, 6)
+        if i > 0:
+            lines.append("#EXT-X-DISCONTINUITY")
+        lines.append(f"#EXTINF:{dur:.6f},")
+        lines.append(f"{prefix}seg_{i:05d}.ts")
+    lines.append("#EXT-X-ENDLIST")
+    return "\n".join(lines) + "\n"
+
+
 # ============================== API ==============================
 
 @router.post("/{video_id}/start")
@@ -120,27 +143,39 @@ async def hls_start(video_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/{video_id}/playlist.m3u8")
-async def hls_playlist(video_id: int):
+async def hls_playlist(video_id: int, db: AsyncSession = Depends(get_db)):
     """
-    返回 m3u8 播放列表。
-    动态重写段名路径（ffmpeg 输出的相对路径 → API 绝对路径）。
-    服务端重写而非修改磁盘文件，保证 ffmpeg 生成过程中也能正确响应。
+    返回 m3u8 播放列表（VOD 模式，基于数据库时长即时计算）。
+
+    不等 ffmpeg 完成！只要有 playlist 文件（ffmpeg 开始写入时就有）
+    就动态重写段名并返回。未生成的段 hls.js 收 404 会自动跳过。
     """
     pl = _pl(video_id)
-    if not os.path.exists(pl) or os.path.getsize(pl) == 0:
+    # 优先级：ffmpeg 写入的 live playlist > Python 计算的 > 503
+    if os.path.exists(pl) and os.path.getsize(pl) > 0:
+        from fastapi.responses import Response
+        prefix = f"/api/hls/{video_id}/segment/"
+        with open(pl) as f:
+            lines = f.readlines()
+        new_lines = []
+        for line in lines:
+            if line.startswith("seg_") and line.endswith(".ts\n"):
+                new_lines.append(prefix + line)
+            else:
+                new_lines.append(line)
+        return Response("".join(new_lines), media_type="application/vnd.apple.mpegurl",
+            headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"})
+
+    # ffmpeg 还没开始 → 用 Python 即时计算（0ms）
+    result = await db.execute(
+        select(Video).where(Video.id == video_id, Video.is_active == True)
+    )
+    video = result.scalar_one_or_none()
+    if not video or video.duration <= 0:
         raise HTTPException(503, detail="playlist not ready", headers={"Retry-After": "1"})
 
     from fastapi.responses import Response
-    prefix = f"/api/hls/{video_id}/segment/"
-    with open(pl) as f:
-        lines = f.readlines()
-    new_lines = []
-    for line in lines:
-        if line.startswith("seg_") and line.endswith(".ts\n"):
-            new_lines.append(prefix + line)
-        else:
-            new_lines.append(line)
-    content = "".join(new_lines)
+    content = _build_playlist(video_id, video.duration)
     return Response(content, media_type="application/vnd.apple.mpegurl",
         headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"})
 
