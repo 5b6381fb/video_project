@@ -90,20 +90,21 @@ def _build_playlist(video_id: int, duration: float) -> str:
 
 
 async def _touch_lru(video_id: int, seg_index: int):
-    """标记段最近被访问，超出限制则驱逐最旧段"""
+    """标记段最近被访问。超出限制驱逐旧段（仅当真的超过上限时）。"""
     async with _LRU_LOCK:
         if video_id not in _LRU:
             _LRU[video_id] = OrderedDict()
         _LRU[video_id][seg_index] = time.time()
         _LRU[video_id].move_to_end(seg_index)
+        # 仅在超出上限时驱逐
         while len(_LRU[video_id]) > MAX_SEGMENTS:
             old, _ = _LRU[video_id].popitem(last=False)
             old_path = _seg_path(video_id, old)
-            if os.path.exists(old_path):
-                try:
+            try:
+                if os.path.exists(old_path):
                     os.remove(old_path)
-                except OSError:
-                    pass
+            except OSError:
+                pass
 
 
 async def _generate_segment(video_id: int, src: str, start_time: float, duration: float, seg_path: str) -> bool:

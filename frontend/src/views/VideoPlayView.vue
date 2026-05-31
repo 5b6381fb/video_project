@@ -25,7 +25,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { NTag, NButton } from 'naive-ui'
 import { videosAPI } from '../api'
@@ -53,13 +53,10 @@ onMounted(async () => {
   const { data } = await videosAPI.get(id)
   video.value = data
 
-  // 预热前 2 段（GPU 并行 ~0.4s）
-  await Promise.all([
-    fetch(`/api/hls/${id}/segment/seg_00000.ts`).catch(() => {}),
-    fetch(`/api/hls/${id}/segment/seg_00001.ts`).catch(() => {}),
-  ])
+  // 等 DOM 更新（media-player 元素就绪）
+  await nextTick()
 
-  // 设置播放源
+  // 立即设置播放源 + 同时预热段（并行）
   const player = playerRef.value
   if (player) {
     player.src = {
@@ -67,6 +64,12 @@ onMounted(async () => {
       type: 'application/x-mpegurl',
     }
   }
+
+  // 预热前 2 段（不阻塞，后台并行 GPU 编码）
+  Promise.all([
+    fetch(`/api/hls/${id}/segment/seg_00000.ts`).catch(() => {}),
+    fetch(`/api/hls/${id}/segment/seg_00001.ts`).catch(() => {}),
+  ])
 
   await videosAPI.update(id, {}).catch(() => {})
 })
