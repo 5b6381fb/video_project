@@ -1,7 +1,7 @@
 """
 数据库连接模块
 
-使用 SQLAlchemy 异步引擎连接 SQLite，提供会话工厂和初始化函数。
+使用 SQLAlchemy 异步引擎连接 PostgreSQL，提供会话工厂和初始化函数。
 """
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
