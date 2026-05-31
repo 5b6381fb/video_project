@@ -1,17 +1,24 @@
 <!--
-  视频播放页 — 纯 HLS（按需分片 + GPU 加速）
+  视频播放页 — HLS + NVENC 编码
 
   流程：
-    1. 页面载入 → 预取播放列表 + 前 4 段（GPU NVENC 并行）
-    2. hls.js 加载 playlist.m3u8 → 开始请求 seg_00000.ts → 已缓存，瞬间返回
-    3. 播放中 → hls.js 按需请求后续段 → 后端 GPU 即时生成
+    1. 页面载入 → 触发后台 NVENC 编码（约 20s / 5min 视频）
+    2. 显示加载进度动画
+    3. 编码完成 → hls.js 加载完整 VOD 播放列表 → 即时播放
+    4. 后续播放直接命中缓存，无需等待
 -->
 <template>
   <div class="player-page" v-if="video">
     <div class="player-container">
+      <!-- NVENC 编码中显示加载提示 -->
+      <div v-if="!hlsReady" class="hls-loading">
+        <n-spin size="large" />
+        <p>正在预处理视频，请稍候...</p>
+        <p class="hls-loading-sub">首次播放需要约 20 秒，之后即开即播</p>
+      </div>
       <video
         ref="playerRef"
-        class="video-js vjs-big-play-centered"
+        v-show="hlsReady"
         controls autoplay
         :style="{width:'100%',height:'auto',maxHeight:'70vh',background:'#000'}"
         @ended="onEnded"
@@ -36,13 +43,14 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
-import { NTag, NButton } from 'naive-ui'
+import { NTag, NButton, NSpin } from 'naive-ui'
 import { videosAPI } from '../api'
 import Hls from 'hls.js'
 
 const route = useRoute()
 const playerRef = ref(null)
 const video = ref(null)
+const hlsReady = ref(false)  // NVENC 编码完成后设置为 true
 let hls = null
 
 const hlsPlaylistURL = (id) => `/api/hls/${id}/playlist.m3u8`
@@ -61,16 +69,17 @@ onMounted(async () => {
   const el = playerRef.value
   if (!el) return
 
-  // 触发后台 ffmpeg -c copy，等首段就绪后立即播放
+  // 触发后台 NVENC HLS 生成
   fetch(`/api/hls/${id}/start`, { method: 'POST' }).catch(() => {})
 
-  // 等 seg_00000 出现（ffmpeg -c copy 首段 ~1-2s）
-  for (let i = 0; i < 20; i++) {
+  // 等 ffmpeg NVENC 生成完毕（约 20s），然后加载完整 VOD 播放列表
+  for (let i = 0; i < 120; i++) {
     try {
-      const r = await fetch(`/api/hls/${id}/segment/seg_00000.ts`)
-      if (r.ok) break
+      const r = await fetch(`/api/hls/${id}/status`)
+      const s = await r.json()
+      if (s.status === 'ready' && s.playlist) { hlsReady.value = true; break }
     } catch {}
-    await new Promise(r => setTimeout(r, 200))
+    await new Promise(r => setTimeout(r, 500))
   }
 
   if (Hls.isSupported()) {
@@ -147,9 +156,20 @@ function formatSize(bytes) {
 <style scoped>
 .player-page { max-width: 1200px; margin: 0 auto; padding: 16px; }
 .player-container {
+  position: relative;
   border-radius: 8px; overflow: hidden;
   margin-bottom: 20px; background: #000;
+  min-height: 300px;
 }
+.hls-loading {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  z-index: 10; gap: 16px;
+  color: #aaa;
+}
+.hls-loading p { margin: 0; font-size: 14px; }
+.hls-loading-sub { font-size: 12px !important; color: #666; }
 .player-info h1 { font-size: 24px; color: #fff; margin-bottom: 12px; }
 .info-meta {
   display: flex; align-items: center; gap: 16px;

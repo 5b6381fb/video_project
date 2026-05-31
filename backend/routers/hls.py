@@ -36,10 +36,29 @@ def _pl(vid: int) -> str:
     return os.path.join(_dir(vid), "playlist.m3u8")
 
 
+# NVENC 参数：兼容 MSE 的最快编码路径
+NVENC_ARGS = [
+    "-c:v", "h264_nvenc",
+    "-preset", "p1",
+    "-tune", "ll",
+    "-rc", "cbr",
+    "-b:v", "3M",
+    "-maxrate", "4M",
+    "-bufsize", "4M",
+    "-bf", "0",              # 无 B 帧 → 解码器立即出图
+    "-g", "30",              # 30 帧 GOP = 1 秒
+    "-no-scenecut", "1",
+    "-zerolatency", "1",
+]
+
+MAX_PARALLEL = 4
+_SEM = asyncio.Semaphore(MAX_PARALLEL)
+
+
 async def _run_ffmpeg_copy(video_id: int, src: str):
     """
-    ffmpeg -c copy 全量生成 HLS
-    不复编码，纯粹重新封装 —— 硬盘多快就跑多快。
+    NVENC 快速编码生成 HLS 分片。
+    必须重新编码（而非 -c copy）才能让 MSE 正确初始化解码器。
     """
     d = _dir(video_id)
     os.makedirs(d, exist_ok=True)
@@ -49,20 +68,23 @@ async def _run_ffmpeg_copy(video_id: int, src: str):
         os.remove(os.path.join(d, f))
 
     pl = _pl(video_id)
-    proc = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-y",
-        "-hwaccel", "cuda",             # CUDA 加速解码（仅用于读取）
-        "-i", src,
-        "-c", "copy",                   # 不编码！
-        "-hls_time", str(SEGMENT_TIME),
-        "-hls_list_size", "0",
-        "-hls_segment_filename", os.path.join(d, "seg_%05d.ts"),
-        "-hls_flags", "independent_segments",
-        "-f", "hls",
-        pl,
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    async with _SEM:  # 限制并发数，防止 GPU OOM
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y",
+            "-hwaccel", "cuda",
+            "-hwaccel_output_format", "cuda",
+            "-i", src,
+            *NVENC_ARGS,
+            "-c:a", "aac", "-b:a", "96k",
+            "-hls_time", str(SEGMENT_TIME),
+            "-hls_list_size", "0",
+            "-hls_segment_filename", os.path.join(d, "seg_%05d.ts"),
+            "-hls_flags", "independent_segments",
+            "-f", "hls",
+            pl,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
 
     try:
         _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
