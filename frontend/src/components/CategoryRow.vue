@@ -10,8 +10,8 @@
       {{ category.name }}
       <span class="row-arrow">›</span>  <!-- 右箭头提示 -->
     </h3>
-    <!-- 水平滚动容器 -->
-    <div class="row-scroll">
+    <!-- 水平滚动容器（鼠标中键左右滚动） -->
+    <div class="row-scroll" @wheel="onWheel">
       <VideoCard v-for="v in videos" :key="v.id" :video="v" />
     </div>
   </div>
@@ -20,10 +20,18 @@
 <script setup>
 import VideoCard from './VideoCard.vue'
 
-defineProps({
+const props = defineProps({
   category: Object,  // 分类对象（id, name 等）
   videos: Array,      // 该分类下的视频列表
 })
+
+/** 鼠标滚轮 → 水平滚动 */
+function onWheel(e) {
+  const el = e.currentTarget
+  if (!el) return
+  const delta = Math.sign(e.deltaY) * 80  // 一次滚轮移动 80px
+  el.scrollLeft += delta
+}
 </script>
 
 <style scoped>
