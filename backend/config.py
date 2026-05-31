@@ -24,3 +24,6 @@ VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv"}
 # 默认管理员账号（首次启动时自动创建）
 DEFAULT_USERNAME = "admin"
 DEFAULT_PASSWORD = "admin123"
+
+# 视频封面图存储目录
+COVER_DIR = os.path.join(BASE_DIR, "covers")

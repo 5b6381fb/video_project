@@ -14,10 +14,11 @@
 import os
 import subprocess
 import json
+import hashlib
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from models import Category, Video
-from config import VIDEO_EXTENSIONS
+from config import VIDEO_EXTENSIONS, COVER_DIR
 
 
 def get_video_duration(file_path: str) -> float:
@@ -44,6 +45,50 @@ def get_video_duration(file_path: str) -> float:
     except (subprocess.TimeoutExpired, json.JSONDecodeError, ValueError, FileNotFoundError, TypeError):
         pass
     return 0
+
+
+def _cover_path(file_path: str) -> str:
+    """根据源文件路径生成封面图路径"""
+    h = hashlib.md5(file_path.encode("utf-8")).hexdigest()
+    return os.path.join(COVER_DIR, f"{h}.jpg")
+
+
+def extract_cover(file_path: str, duration: float):
+    """
+    从视频中提取一帧作为封面图。
+
+    取视频 10% 位置的一帧（最少 5 秒，避免片头黑屏），
+    缩放到 320px 宽，保存为 JPEG。
+    使用 CUDA 加速解码。
+    """
+    cover_path = _cover_path(file_path)
+    if os.path.exists(cover_path):
+        return cover_path  # 已有封面
+
+    os.makedirs(COVER_DIR, exist_ok=True)
+
+    # 取 10% 位置，最少 5 秒（避免片头黑屏）
+    seek_time = max(5, duration * 0.1)
+
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-hwaccel", "cuda",
+                "-ss", str(seek_time),
+                "-i", file_path,
+                "-vframes", "1",            # 只取一帧
+                "-vf", "scale=320:-1",      # 缩放宽度 320px，高度自适应
+                "-q:v", "3",                # JPEG 质量（1-31，越小越好）
+                cover_path,
+            ],
+            capture_output=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        pass
+
+    return cover_path if os.path.exists(cover_path) else None
 
 
 async def scan_category(db: AsyncSession, category: Category):
@@ -86,12 +131,17 @@ async def scan_category(db: AsyncSession, category: Category):
                 existing.file_path = rel_path
                 existing.file_size = file_size
                 existing.duration = get_video_duration(full_path)
+                # 提取封面（如已有则跳过）
+                cover = extract_cover(full_path, existing.duration)
+                if cover:
+                    existing.cover_image = cover
                 from datetime import datetime
                 existing.last_scanned_at = datetime.utcnow()
             else:
                 # 新文件 → 创建视频记录，标题默认使用文件名（不含扩展名）
                 title = os.path.splitext(f)[0]
                 duration = get_video_duration(full_path)
+                cover = extract_cover(full_path, duration) if duration > 0 else None
                 video = Video(
                     category_id=category.id,
                     title=title,
@@ -99,6 +149,7 @@ async def scan_category(db: AsyncSession, category: Category):
                     file_path=rel_path,
                     file_size=file_size,
                     duration=duration,
+                    cover_image=cover,
                 )
                 db.add(video)
 

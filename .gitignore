@@ -22,6 +22,7 @@ frontend/dist/
 .env
 .superpowers/brainstorm/
 backend/.hls_cache/
+backend/covers/
 uploads/
 
 # Claude
