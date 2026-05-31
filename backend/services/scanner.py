@@ -74,13 +74,12 @@ def extract_cover(file_path: str, duration: float):
         subprocess.run(
             [
                 "ffmpeg", "-y",
-                "-hwaccel", "cuda",
-                "-hwaccel_output_format", "cuda",         # 解码帧留在 GPU
+                "-hwaccel", "cuda",              # CUDA 加速解码（最耗性能的部分）
                 "-ss", str(seek_time),
                 "-i", file_path,
-                "-vf", "scale_cuda=320:-1,hwdownload,format=nv12", # GPU 缩放 + 回读
-                "-vframes", "1",                          # 只取一帧
-                "-q:v", "3",                              # JPEG 质量（1-31，越小越好）
+                "-vf", "scale=320:-1",           # CPU 缩放（单帧极轻量）
+                "-vframes", "1",
+                "-q:v", "3",
                 cover_path,
             ],
             capture_output=True,
