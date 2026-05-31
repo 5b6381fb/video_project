@@ -9,8 +9,9 @@ import os
 # 项目根目录（backend 文件夹）
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# 数据库配置：默认使用 SQLite（异步驱动 aiosqlite），可通过环境变量 DATABASE_URL 覆盖
-DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite+aiosqlite:///{BASE_DIR}/video_library.db")
+# 数据库配置：默认使用 PostgreSQL（异步驱动 asyncpg），可通过环境变量 DATABASE_URL 覆盖
+DEFAULT_DATABASE_URL = "postgresql+asyncpg://myuser:mypassword@localhost:5432/mydb"
+DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
 
 # JWT 认证配置
 SECRET_KEY = os.getenv("SECRET_KEY", "change-me-in-production-use-a-random-string")  # 生产环境务必修改
