@@ -5,8 +5,7 @@
   <div class="player-page" v-if="video">
     <div class="player-container">
       <div v-if="loading" class="loading-overlay">
-        <n-spin size="large" />
-        <p>加载中...</p>
+        <div class="spinner"></div>
       </div>
       <video
         ref="playerRef"
@@ -35,7 +34,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
-import { NTag, NButton, NSpin } from 'naive-ui'
+import { NTag, NButton } from 'naive-ui'
 import { videosAPI } from '../api'
 import Hls from 'hls.js'
 
@@ -135,11 +134,17 @@ function formatSize(bytes) {
 }
 .loading-overlay {
   position: absolute; inset: 0;
-  display: flex; flex-direction: column;
-  align-items: center; justify-content: center;
-  z-index: 10; gap: 12px;
-  color: #aaa; font-size: 14px;
+  display: flex; align-items: center; justify-content: center;
+  z-index: 10;
 }
+.spinner {
+  width: 32px; height: 32px;
+  border: 3px solid #333;
+  border-top-color: #e50914;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 .player-info h1 { font-size: 24px; color: #fff; margin-bottom: 12px; }
 .info-meta { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
 .info-stat { color: #999; font-size: 13px; }
