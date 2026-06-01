@@ -19,6 +19,7 @@ async def list_videos(
     category_id: int = Query(None),
     search: str = Query(None),
     tags: str = Query(None),
+    subfolder: str = Query(None),
     sort_by: str = Query("created_at"),
     page: int = Query(1, ge=1),
     page_size: int = Query(24, ge=1, le=100),
@@ -32,7 +33,8 @@ async def list_videos(
       - category_id: 按分类筛选
       - search: 按标题模糊搜索（ILIKE）
       - tags: 按标签模糊匹配
-      - sort_by: 排序字段（created_at / title / duration / play_count / file_size）
+      - subfolder: 按子文件夹精确匹配（传空字符串查根目录文件，不传则不限）
+      - sort_by: 排序字段（created_at / title / duration / play_count / file_size / subfolder）
       - page / page_size: 分页
     """
     # 基础查询：只看活跃视频
@@ -44,11 +46,19 @@ async def list_videos(
         query = query.where(Video.category_id == category_id)
         count_query = count_query.where(Video.category_id == category_id)
     if search:
-        query = query.where(Video.title.ilike(f"%{search}%"))  # 不区分大小写模糊搜索
+        query = query.where(Video.title.ilike(f"%{search}%"))
         count_query = count_query.where(Video.title.ilike(f"%{search}%"))
     if tags:
         query = query.where(Video.tags.contains(tags))
         count_query = count_query.where(Video.tags.contains(tags))
+    if subfolder is not None:
+        # 空字符串 → 查找根目录文件（subfolder IS NULL），否则精确匹配子文件夹
+        if subfolder == "":
+            query = query.where(Video.subfolder.is_(None))
+            count_query = count_query.where(Video.subfolder.is_(None))
+        else:
+            query = query.where(Video.subfolder == subfolder)
+            count_query = count_query.where(Video.subfolder == subfolder)
 
     # 排序映射表
     sort_map = {
@@ -57,8 +67,13 @@ async def list_videos(
         "duration": Video.duration.desc(),        # 按时长降序
         "play_count": Video.play_count.desc(),    # 按播放次数
         "file_size": Video.file_size.desc(),      # 按文件大小
+        "subfolder": [Video.subfolder.asc().nullsfirst(), Video.title.asc()],  # 按子文件夹分组 + 标题排序
     }
-    query = query.order_by(sort_map.get(sort_by, Video.created_at.desc()))
+    order_cols = sort_map.get(sort_by, Video.created_at.desc())
+    if isinstance(order_cols, list):
+        query = query.order_by(*order_cols)       # 列表参数需要解包
+    else:
+        query = query.order_by(order_cols)
 
     # 先查总数，再分页取数据
     total = (await db.execute(count_query)).scalar()

@@ -7,18 +7,22 @@
 扫描逻辑：
   1. 递归遍历文件夹
   2. 按扩展名过滤视频文件
-  3. 按 original_filename 匹配已有记录（更新路径/大小/时长）
-  4. 未匹配到的文件 → 新建视频记录
-  5. 数据库中存在但磁盘已删除的文件 → 标记为 inactive（软删除）
+  3. 按相对路径（file_path）匹配已有记录（精确匹配，支持同名不同目录）
+  4. 未匹配到 → 按原始文件名回退匹配（处理文件重命名/移动）
+  5. 仍未匹配到 → 新建视频记录
+  6. 数据库中存在但磁盘已删除的文件 → 标记为 inactive（软删除）
 """
 import os
 import subprocess
 import json
 import hashlib
+import logging
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from models import Category, Video
 from config import VIDEO_EXTENSIONS, COVER_DIR
+
+logger = logging.getLogger(__name__)
 
 
 def get_video_duration(file_path: str) -> float:
@@ -59,7 +63,7 @@ def extract_cover(file_path: str, duration: float):
 
     取视频 10% 位置的一帧（最少 5 秒，避免片头黑屏），
     缩放到 320px 宽，保存为 JPEG。
-    使用 CUDA 加速解码。
+    使用 CUDA 加速解码。失败时记录日志但不抛出异常。
     """
     cover_path = _cover_path(file_path)
     if os.path.exists(cover_path):
@@ -71,7 +75,7 @@ def extract_cover(file_path: str, duration: float):
     seek_time = max(5, duration * 0.1)
 
     try:
-        subprocess.run(
+        result = subprocess.run(
             [
                 "ffmpeg", "-y",
                 "-hwaccel", "cuda",              # CUDA 加速解码（最耗性能的部分）
@@ -85,8 +89,12 @@ def extract_cover(file_path: str, duration: float):
             capture_output=True,
             timeout=30,
         )
+        if result.returncode != 0:
+            stderr = result.stderr.decode("utf-8", errors="replace")[:500]
+            logger.warning("extract_cover ffmpeg failed (rc=%d) for %s: %s",
+                           result.returncode, file_path, stderr)
     except subprocess.TimeoutExpired:
-        pass
+        logger.warning("extract_cover timed out for %s", file_path)
 
     return cover_path if os.path.exists(cover_path) else None
 
@@ -114,27 +122,43 @@ async def scan_category(db: AsyncSession, category: Category):
 
             full_path = os.path.join(root, f)
             rel_path = os.path.relpath(full_path, folder)  # 相对于分类根目录的路径
+            subfolder = os.path.dirname(rel_path)          # 子文件夹路径（空字符串表示根目录）
             file_size = os.path.getsize(full_path)
-            scanned_files.add(f)
+            scanned_files.add(rel_path)                    # 改为用相对路径去重，支持子文件夹
 
-            # 尝试按原始文件名匹配已有视频记录
+            # 按相对路径匹配已有视频记录（比按文件名更准确，支持同名不同目录）
             result = await db.execute(
                 select(Video).where(
                     Video.category_id == category.id,
-                    Video.original_filename == f,
+                    Video.file_path == rel_path,
                 )
             )
             existing = result.scalar_one_or_none()
 
+            # 回退匹配：按原始文件名匹配（处理文件重命名或跨文件夹移动）
+            if not existing:
+                result = await db.execute(
+                    select(Video).where(
+                        Video.category_id == category.id,
+                        Video.original_filename == f,
+                        Video.is_active == True,
+                    )
+                )
+                existing = result.scalar_one_or_none()
+                if existing:
+                    # 文件被移动/重命名 → 更新路径和子文件夹信息
+                    existing.file_path = rel_path
+                    existing.subfolder = subfolder or None
+
             if existing:
-                # 已存在 → 更新路径、大小、时长、扫描时间
-                existing.file_path = rel_path
+                # 已存在 → 更新大小、时长、子文件夹、扫描时间
                 existing.file_size = file_size
                 existing.duration = get_video_duration(full_path)
-                # 提取封面（如已有则跳过）
-                cover = extract_cover(full_path, existing.duration)
-                if cover:
-                    existing.cover_image = cover
+                # 提取封面（仅当有有效时长时）
+                if existing.duration > 0:
+                    cover = extract_cover(full_path, existing.duration)
+                    if cover:
+                        existing.cover_image = cover
                 from datetime import datetime
                 existing.last_scanned_at = datetime.utcnow()
             else:
@@ -147,6 +171,7 @@ async def scan_category(db: AsyncSession, category: Category):
                     title=title,
                     original_filename=f,
                     file_path=rel_path,
+                    subfolder=subfolder or None,  # 空字符串转 None，前端统一判断
                     file_size=file_size,
                     duration=duration,
                     cover_image=cover,

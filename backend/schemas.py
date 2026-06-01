@@ -80,6 +80,7 @@ class VideoResponse(BaseModel):
     title: str                                 # 视频标题
     original_filename: str                     # 原始文件名
     file_path: str                             # 相对路径
+    subfolder: Optional[str] = None            # 子文件夹路径（相对于分类根目录）
     file_size: int                             # 文件大小（字节）
     duration: float                            # 时长（秒）
     cover_image: Optional[str] = None          # 封面图

@@ -47,6 +47,7 @@ class Video(Base):
     title = Column(String(200), nullable=False)                         # 视频标题（可手动修改）
     original_filename = Column(String(500), nullable=False)             # 原始文件名，用于扫描时匹配已有视频
     file_path = Column(String(500), nullable=False)                     # 相对于分类文件夹的文件路径
+    subfolder = Column(String(500), nullable=True)                      # 子文件夹路径（相对于分类根目录），用于层级展示
     file_size = Column(BigInteger, default=0)                           # 文件大小（字节）
     duration = Column(Float, default=0)                                 # 视频时长（秒），扫描时由 ffprobe 提取
     cover_image = Column(String(500))                                   # 视频封面图路径（可选）

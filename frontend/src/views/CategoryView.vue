@@ -1,8 +1,9 @@
 <!--
   分类视频列表页
-  - 顶部显示分类名称 + 搜索框
-  - 响应式网格布局展示视频卡片
-  - 支持搜索过滤 + 分页
+
+  增强版：按子文件夹分组展示。
+  根目录文件在第一个区域，然后是各子文件夹（按名称排序），
+  每个子文件夹有独立的标题和视频网格。
 -->
 <template>
   <div class="page">
@@ -14,20 +15,30 @@
       </n-input>
     </div>
 
-    <!-- 视频网格：响应式列数 -->
-    <div class="video-grid" v-if="videos.items.length">
-      <div class="video-grid-item" v-for="v in videos.items" :key="v.id">
-        <VideoCard :video="v" />
+    <!-- 分组展示 -->
+    <template v-if="groupedVideos.length">
+      <div v-for="(group, idx) in groupedVideos" :key="idx" class="section">
+        <!-- 子文件夹标题（根目录组不显示标题） -->
+        <div v-if="group.name" class="section-title">
+          <span class="folder-icon">📁</span>
+          {{ group.name }}
+        </div>
+        <!-- 视频网格 -->
+        <div class="video-grid">
+          <div class="video-grid-item" v-for="v in group.videos" :key="v.id">
+            <VideoCard :video="v" />
+          </div>
+        </div>
       </div>
-    </div>
+    </template>
     <!-- 空状态 -->
     <n-empty v-else description="暂无视频" />
 
-    <!-- 分页器：仅当总数超过每页数量时显示 -->
+    <!-- 分页器 -->
     <n-pagination
-      v-if="videos.total > pageSize"
+      v-if="total > pageSize"
       :page="page" :page-size="pageSize"
-      :item-count="videos.total"
+      :item-count="total"
       style="margin-top:24px;justify-content:center"
       @update:page="onPage"
     />
@@ -41,38 +52,40 @@ import { NInput, NIcon, NPagination, NEmpty } from 'naive-ui'
 import { SearchOutline } from '@vicons/ionicons5'
 import { categoriesAPI, videosAPI } from '../api'
 import VideoCard from '../components/VideoCard.vue'
+import { useSubfolderGroups } from '../composables/useSubfolderGroups'
 
 const route = useRoute()
-const category = ref(null)                    // 当前分类信息
-const videos = ref({ items: [], total: 0 })   // 视频分页数据
-const search = ref('')                        // 搜索关键词
-const page = ref(1)                           // 当前页码
-const pageSize = 24                           // 每页显示数量
+const category = ref(null)
+const videos = ref([])      // 当前页视频列表
+const total = ref(0)        // 总视频数
+const search = ref('')
+const page = ref(1)
+const pageSize = 48         // 每页 48 个，便于展示子文件夹分组
+
+/** 将视频按 subfolder 字段分组（使用共享 composable） */
+const groupedVideos = useSubfolderGroups(videos)
 
 /** 加载分类信息和视频列表 */
 async function load() {
   const catId = parseInt(route.params.id)
-  // 并行请求：分类列表 + 视频数据
   const [catRes, vidRes] = await Promise.all([
     categoriesAPI.list(),
     videosAPI.list({
       category_id: catId,
-      search: search.value || undefined,  // 空字符串不传
+      search: search.value || undefined,
       page: page.value,
       page_size: pageSize,
+      sort_by: 'subfolder',  // 按子文件夹分组排序
     }),
   ])
   category.value = catRes.data.find(c => c.id === catId)
-  videos.value = vidRes.data
+  videos.value = vidRes.data.items
+  total.value = vidRes.data.total
 }
 
-// 搜索关键词变化 → 重置到第一页并重新加载
 watch(search, () => { page.value = 1; load() })
+watch(() => route.params.id, () => { page.value = 1; load() })
 
-// 路由参数（分类 ID）变化 → 重新加载
-watch(() => route.params.id, load)
-
-/** 分页切换 */
 function onPage(p) { page.value = p; load() }
 
 onMounted(load)
@@ -85,7 +98,18 @@ onMounted(load)
   margin-bottom: 24px;
 }
 .page-header h2 { color: #fff; margin: 0; }
-/* 响应式网格：自动填充，每项最小 200px */
+
+/* 分组区域 */
+.section { margin-bottom: 32px; }
+.section-title {
+  font-size: 15px; font-weight: 600;
+  color: #ccc;
+  margin-bottom: 12px;
+  display: flex; align-items: center; gap: 6px;
+}
+.folder-icon { font-size: 15px; }
+
+/* 响应式网格 */
 .video-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
